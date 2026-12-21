@@ -1,0 +1,6 @@
+{
+  "name": "Relay Agent",
+  "description": "Mobile companion interface for an AI agent with live streaming chat, multimodal vision analysis, custom agent personas, and persistent task memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

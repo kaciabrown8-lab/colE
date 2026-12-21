@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAgentProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.role is string && data.role.size() >= 1 && data.role.size() <= 100 &&
+             data.systemPrompt is string && data.systemPrompt.size() >= 1 && data.systemPrompt.size() <= 2000 &&
+             data.accent is string && data.accent in ['CYAN', 'AMBER', 'EMERALD', 'VIOLET'] &&
+             data.pinned is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAgentSession(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.agentId is string && data.agentId.size() >= 1 && data.agentId.size() <= 128 &&
+             data.agentName is string && data.agentName.size() >= 1 && data.agentName.size() <= 60 &&
+             data.lastPreview is string && data.lastPreview.size() <= 300 &&
+             data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAgentMessage(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.role is string && data.role in ['USER', 'AGENT'] &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+             data.hasAttachment is bool &&
+             (!('modelUsed' in data) || (data.modelUsed is string && data.modelUsed.size() <= 64)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAgentMission(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.summary is string && data.summary.size() <= 500 &&
+             data.priority is string && data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+             data.done is bool &&
+             data.steps is list && data.steps.size() <= 20 &&
+             (data.steps.size() == 0 || data.steps[0] is string) &&
+             data.completedStepIndices is list && data.completedStepIndices.size() <= 20 &&
+             (data.completedStepIndices.size() == 0 || data.completedStepIndices[0] is int) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAgentMemory(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
+             data.category is string && data.category in ['PREFERENCE', 'PROJECT', 'WORKFLOW', 'FACT'] &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAgentSkill(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.command is string && data.command.size() >= 2 && data.command.size() <= 32 &&
+             data.command.matches('^/[a-z0-9_\\-]+$') &&
+             data.category is string && data.category in ['CODING', 'RESEARCH', 'PRODUCTIVITY', 'OPS'] &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+             data.instructions is string && data.instructions.size() >= 1 && data.instructions.size() <= 2000 &&
+             data.enabled is bool &&
+             data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 1000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidProactiveBriefing(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 120 &&
+             data.callout is string && data.callout.size() >= 1 && data.callout.size() <= 500 &&
+             data.suggestedPrompt is string && data.suggestedPrompt.size() >= 1 && data.suggestedPrompt.size() <= 300 &&
+             data.urgency is string && data.urgency in ['FOCUS', 'READY', 'ALERT'] &&
+             (!('sceneDomain' in data) || (data.sceneDomain is string && data.sceneDomain in ['CODING', 'WRITING', 'OPS', 'DAILY'])) &&
+             (!('confidence' in data) || (data.confidence is int && data.confidence >= 0 && data.confidence <= 100)) &&
+             (!('feedback' in data) || (data.feedback is string && data.feedback in ['NONE', 'ACCEPTED', 'REJECTED'])) &&
+             data.dismissed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      match /agents/{agentId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(agentId);
+        allow create: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'role', 'systemPrompt', 'accent', 'pinned', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'role', 'systemPrompt', 'accent', 'pinned', 'createdAt', 'updatedAt']) &&
+                         isValidAgentProfile(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(agentId) &&
+                         isValidAgentProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'systemPrompt', 'accent', 'pinned', 'updatedAt']);
+      }
+
+      match /sessions/{sessionId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(sessionId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'agentId', 'agentName', 'lastPreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'agentId', 'agentName', 'lastPreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         isValidAgentSession(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidAgentSession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'agentId', 'agentName', 'lastPreview', 'messageCount', 'updatedAt']);
+
+        match /messages/{messageId} {
+          allow list: if isOwner(userId) && isValidId(sessionId);
+          allow get, delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+          allow create: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'role', 'content', 'hasAttachment', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'role', 'content', 'hasAttachment', 'modelUsed', 'createdAt']) &&
+                           isValidAgentMessage(incoming(), userId);
+          allow update: if false;
+        }
+      }
+
+      match /missions/{missionId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(missionId);
+        allow create: if isOwner(userId) &&
+                         isValidId(missionId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'summary', 'priority', 'done', 'steps', 'completedStepIndices', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'summary', 'priority', 'done', 'steps', 'completedStepIndices', 'createdAt', 'updatedAt']) &&
+                         isValidAgentMission(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(missionId) &&
+                         isValidAgentMission(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'priority', 'done', 'steps', 'completedStepIndices', 'updatedAt']);
+      }
+
+      match /memories/{memoryId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(memoryId);
+        allow create: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'content', 'category', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'content', 'category', 'active', 'createdAt', 'updatedAt']) &&
+                         isValidAgentMemory(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(memoryId) &&
+                         isValidAgentMemory(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'active', 'updatedAt']);
+      }
+
+      match /skills/{skillId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(skillId);
+        allow create: if isOwner(userId) &&
+                         isValidId(skillId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'command', 'category', 'description', 'instructions', 'enabled', 'usageCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'command', 'category', 'description', 'instructions', 'enabled', 'usageCount', 'createdAt', 'updatedAt']) &&
+                         isValidAgentSkill(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(skillId) &&
+                         isValidAgentSkill(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'command', 'category', 'description', 'instructions', 'enabled', 'usageCount', 'updatedAt']);
+      }
+
+      match /briefings/{briefingId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(briefingId);
+        allow create: if isOwner(userId) &&
+                         isValidId(briefingId) &&
+                         incoming().keys().hasAll(['userId', 'headline', 'callout', 'suggestedPrompt', 'urgency', 'dismissed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'headline', 'callout', 'suggestedPrompt', 'urgency', 'sceneDomain', 'confidence', 'feedback', 'dismissed', 'createdAt', 'updatedAt']) &&
+                         isValidProactiveBriefing(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(briefingId) &&
+                         isValidProactiveBriefing(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['headline', 'callout', 'suggestedPrompt', 'urgency', 'sceneDomain', 'confidence', 'feedback', 'dismissed', 'updatedAt']);
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Relay Agent</string>
+    <string name="sign_in_headline">Relay Agent</string>
+    <string name="sign_in_subtitle">Your personal voice AI companion — free forever, no subscription required.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="tab_console">Home</string>
+    <string name="tab_commands">Commands</string>
+    <string name="tab_history">History</string>
+    <string name="tab_settings">Settings</string>
+    <string name="tab_missions">Goals</string>
+    <string name="tab_skills">Skills</string>
+    <string name="tab_memory">Memory</string>
+    <string name="tab_agents">Agents</string>
+    <string name="console_prompt_hint">Speak naturally or type /goal, /learn…</string>
+    <string name="attach_image_desc">Attach image for vision analysis</string>
+    <string name="skills_palette_desc">Select a Hermes agent skill</string>
+    <string name="send_prompt_desc">Send directive to agent</string>
+    <string name="sign_out_label">Sign Out</string>
+</resources>
