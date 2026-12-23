@@ -118,6 +118,18 @@ fun AgentsScreen(
   onChangeThemeMode: (AppThemeMode) -> Unit = {},
   onSelectVoicePersona: (com.example.ai.VoicePersona) -> Unit = {},
   memories: List<com.example.data.AgentMemory> = emptyList(),
+  handsFreeAlwaysListen: Boolean = true,
+  onToggleHandsFreeAlwaysListen: (Boolean) -> Unit = {},
+  autoContinueVoice: Boolean = true,
+  onToggleAutoContinueVoice: (Boolean) -> Unit = {},
+  preferOfflineRecognition: Boolean = false,
+  onTogglePreferOfflineRecognition: (Boolean) -> Unit = {},
+  backgroundSpokenReply: Boolean = true,
+  onToggleBackgroundSpokenReply: (Boolean) -> Unit = {},
+  customWakeWord: String = "Cole",
+  onChangeCustomWakeWord: (String) -> Unit = {},
+  onSetVoiceTestMicExclusive: (Boolean) -> Unit = {},
+  onVoiceProfileChanged: (com.example.audio.VoicePrintProfile?) -> Unit = {},
 ) {
   val context = LocalContext.current
   var editingAgent by remember { mutableStateOf<AgentProfile?>(null) }
@@ -261,7 +273,26 @@ fun AgentsScreen(
             }
 
             item {
-              BackgroundColeCard()
+              BackgroundColeCard(
+                handsFreeAlwaysListen = handsFreeAlwaysListen,
+                onToggleHandsFreeAlwaysListen = onToggleHandsFreeAlwaysListen,
+                autoContinueVoice = autoContinueVoice,
+                onToggleAutoContinueVoice = onToggleAutoContinueVoice,
+                preferOfflineRecognition = preferOfflineRecognition,
+                onTogglePreferOfflineRecognition = onTogglePreferOfflineRecognition,
+                backgroundSpokenReply = backgroundSpokenReply,
+                onToggleBackgroundSpokenReply = onToggleBackgroundSpokenReply,
+                customWakeWord = customWakeWord,
+                onChangeCustomWakeWord = onChangeCustomWakeWord,
+              )
+            }
+
+            item {
+              VoiceCalibrationCard(
+                defaultOwnerName = userDisplayName.orEmpty(),
+                onSetMicExclusive = onSetVoiceTestMicExclusive,
+                onProfileChanged = onVoiceProfileChanged,
+              )
             }
 
             item {
@@ -531,19 +562,41 @@ private fun OnlineOfflineModelCard(
 }
 
 @Composable
-private fun BackgroundColeCard() {
+private fun BackgroundColeCard(
+  handsFreeAlwaysListen: Boolean = true,
+  onToggleHandsFreeAlwaysListen: (Boolean) -> Unit = {},
+  autoContinueVoice: Boolean = true,
+  onToggleAutoContinueVoice: (Boolean) -> Unit = {},
+  preferOfflineRecognition: Boolean = false,
+  onTogglePreferOfflineRecognition: (Boolean) -> Unit = {},
+  backgroundSpokenReply: Boolean = true,
+  onToggleBackgroundSpokenReply: (Boolean) -> Unit = {},
+  customWakeWord: String = "Cole",
+  onChangeCustomWakeWord: (String) -> Unit = {},
+) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val isRunning by ColeBackgroundService.isRunning.collectAsStateWithLifecycle()
   var wakeEnabled by remember { mutableStateOf(ProactivePreferences.isBackgroundWakeEnabled(context)) }
   var canOverlay by remember { mutableStateOf(ColeAvatarOverlayManager.canDrawOverlay(context)) }
+  var hasMicPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+    )
+  }
   var statusNote by remember { mutableStateOf<String?>(null) }
+  var wakeWordDraft by remember(customWakeWord) { mutableStateOf(customWakeWord) }
+  var pendingMicAction by remember { mutableStateOf<String?>(null) }
 
-  // Refresh overlay permission whenever user returns from system settings
+  // Refresh permissions whenever user returns from system settings
   DisposableEffect(lifecycleOwner) {
     val obs = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         canOverlay = ColeAvatarOverlayManager.canDrawOverlay(context)
+        hasMicPermission =
+          ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
       }
     }
     lifecycleOwner.lifecycle.addObserver(obs)
@@ -553,19 +606,31 @@ private fun BackgroundColeCard() {
   val permsLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
       val micOk = results[Manifest.permission.RECORD_AUDIO] == true
+      hasMicPermission = micOk
       if (micOk) {
-        ProactivePreferences.setBackgroundWakeEnabled(context, true)
-        wakeEnabled = true
-        ColeBackgroundService.start(context)
-        statusNote = "Cole is listening in the background. Say \"Hey Cole\" anytime."
+        if (pendingMicAction == "in_app") {
+          onToggleHandsFreeAlwaysListen(true)
+          statusNote = "Hands-free active! Just say \"Hey $customWakeWord\"—no buttons needed."
+        } else {
+          ProactivePreferences.setBackgroundWakeEnabled(context, true)
+          wakeEnabled = true
+          ColeBackgroundService.start(context)
+          statusNote = "Background listener active. Say \"Hey $customWakeWord\" anytime."
+        }
       } else {
-        ProactivePreferences.setBackgroundWakeEnabled(context, false)
-        wakeEnabled = false
-        statusNote = "Microphone permission is required for \"Hey Cole\" background listening."
+        if (pendingMicAction == "in_app") {
+          onToggleHandsFreeAlwaysListen(false)
+        } else {
+          ProactivePreferences.setBackgroundWakeEnabled(context, false)
+          wakeEnabled = false
+        }
+        statusNote = "Microphone permission is required for hands-free voice activation."
       }
+      pendingMicAction = null
     }
 
   val isDark = LocalIsDarkTheme.current
+  val anyActive = isRunning || (handsFreeAlwaysListen && hasMicPermission)
   Surface(
     modifier = Modifier.fillMaxWidth().testTag("background_cole_card"),
     shape = RoundedCornerShape(20.dp),
@@ -586,20 +651,187 @@ private fun BackgroundColeCard() {
             modifier = Modifier.size(20.dp),
           )
           Spacer(modifier = Modifier.width(8.dp))
-          Text("Background \"Hey Cole\"", style = MaterialTheme.typography.titleMedium)
+          Text("Hands-Free Voice Activation", style = MaterialTheme.typography.titleMedium)
         }
         AuraStatusPill(
-          text = if (isRunning) "Listening" else "Off",
-          isActive = isRunning,
+          text =
+            when {
+              !hasMicPermission -> "Mic Needed"
+              isRunning -> "Background On"
+              handsFreeAlwaysListen -> "Active"
+              else -> "Off"
+            },
+          isActive = anyActive,
         )
       }
 
       Text(
-        text = "Keep Cole ready in the background with a visible microphone notification. Say \"Hey Cole\" to summon Cole's floating avatar on your home screen.",
+        text = "Speak naturally with zero button presses. Say \"Hey $customWakeWord\" to wake, ask your request right away, or say \"stop listening\" to pause.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
+      if (!hasMicPermission) {
+        Button(
+          onClick = {
+            pendingMicAction = "in_app"
+            val req =
+              buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                  add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+              }.toTypedArray()
+            permsLauncher.launch(req)
+          },
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("grant_hands_free_mic_button"),
+        ) {
+          Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(modifier = Modifier.width(8.dp))
+          Text("Enable Microphone Once for Hands-Free")
+        }
+      }
+
+      // 1. In-app zero-touch always listen
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Always listen in app", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "Activates automatically when app opens—no tap needed",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = handsFreeAlwaysListen,
+          modifier = Modifier.testTag("hands_free_always_listen_switch"),
+          onCheckedChange = { enable ->
+            if (enable && !hasMicPermission) {
+              pendingMicAction = "in_app"
+              permsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            } else {
+              onToggleHandsFreeAlwaysListen(enable)
+              statusNote =
+                if (enable) "In-app hands-free enabled. Say \"Hey $customWakeWord\" anytime."
+                else "In-app hands-free paused."
+            }
+          },
+        )
+      }
+
+      // 2. Auto-listen after replies
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Auto-listen after replies", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "Pauses while Cole speaks, then resumes automatically",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = autoContinueVoice,
+          modifier = Modifier.testTag("hands_free_auto_continue_switch"),
+          onCheckedChange = onToggleAutoContinueVoice,
+        )
+      }
+
+      // 3. Spoken replies in background
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Speak replies out loud", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "Confirm actions and answer hands-free in background",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = backgroundSpokenReply,
+          modifier = Modifier.testTag("hands_free_bg_tts_switch"),
+          onCheckedChange = onToggleBackgroundSpokenReply,
+        )
+      }
+
+      // 4. Prefer offline on-device speech recognition
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text("Prefer on-device recognition", style = MaterialTheme.typography.titleSmall)
+          Text(
+            text = "Private local speech recognition when available",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Switch(
+          checked = preferOfflineRecognition,
+          modifier = Modifier.testTag("hands_free_offline_stt_switch"),
+          onCheckedChange = onTogglePreferOfflineRecognition,
+        )
+      }
+
+      // 5. Wake Word Customization
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Wake word (\"Hey ___\")", style = MaterialTheme.typography.labelMedium)
+        Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          listOf("Cole", "Nova", "Relay").forEach { preset ->
+            FilterChip(
+              selected = customWakeWord.equals(preset, ignoreCase = true),
+              onClick = {
+                wakeWordDraft = preset
+                onChangeCustomWakeWord(preset)
+              },
+              label = { Text(preset) },
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("wake_preset_${preset.lowercase()}"),
+            )
+          }
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          OutlinedTextField(
+            value = wakeWordDraft,
+            onValueChange = { wakeWordDraft = it.take(24) },
+            singleLine = true,
+            label = { Text("Custom wake word") },
+            modifier = Modifier.weight(1f).testTag("hands_free_wake_word_input"),
+          )
+          OutlinedButton(
+            onClick = {
+              val clean = wakeWordDraft.trim().ifEmpty { "Cole" }
+              wakeWordDraft = clean
+              onChangeCustomWakeWord(clean)
+              statusNote = "Wake word updated to \"Hey $clean\"."
+            },
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("save_wake_word_button"),
+          ) {
+            Text("Save")
+          }
+        }
+      }
+
+      // 6. Background service toggle
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -608,7 +840,9 @@ private fun BackgroundColeCard() {
         Column(modifier = Modifier.weight(1f)) {
           Text("Run in background", style = MaterialTheme.typography.titleSmall)
           Text(
-            text = if (isRunning) "Active • tap Stop anytime from notification" else "Off until you turn it on",
+            text =
+              if (isRunning) "Active • say \"Hey $customWakeWord\" even outside the app"
+              else "Off until you turn it on",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -634,8 +868,9 @@ private fun BackgroundColeCard() {
                 ProactivePreferences.setBackgroundWakeEnabled(context, true)
                 wakeEnabled = true
                 ColeBackgroundService.start(context)
-                statusNote = "Cole is listening in the background."
+                statusNote = "Cole is listening hands-free in the background."
               } else {
+                pendingMicAction = "background"
                 val req =
                   buildList {
                     add(Manifest.permission.RECORD_AUDIO)

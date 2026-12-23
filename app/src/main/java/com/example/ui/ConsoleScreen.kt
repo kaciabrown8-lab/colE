@@ -206,6 +206,8 @@ fun ConsoleScreen(
   onClearExecutedActions: () -> Unit = {},
   showInlineQuickControls: Boolean = true,
   isVoiceActive: Boolean = false,
+  isHandsFreeStandby: Boolean = false,
+  wakeWord: String = "Cole",
   onQuickControl: (QuickControlAction) -> Unit = {},
   isOnline: Boolean = true,
   selectedModelOption: ModelOption = ModelOption.AUTO,
@@ -369,6 +371,7 @@ fun ConsoleScreen(
               when {
                 isSending -> "Thinking…"
                 readerState.isActive && readerState.isPlaying -> "Speaking…"
+                isHandsFreeStandby && isVoiceActive -> "Say \"Hey $wakeWord\""
                 isVoiceActive -> "Listening…"
                 else -> "Ready"
               },
@@ -524,6 +527,8 @@ fun ConsoleScreen(
           enabledSkills = enabledSkills,
           showInlineQuickControls = showInlineQuickControls,
           isVoiceActive = isVoiceActive,
+          isHandsFreeStandby = isHandsFreeStandby,
+          wakeWord = wakeWord,
           onOpenLiveVoice = onOpenLiveVoice,
           onQuickControl = onQuickControl,
           onInvokeSkill = { skill ->
@@ -1632,6 +1637,8 @@ private fun EmptyConsoleHero(
   enabledSkills: List<AgentSkill>,
   showInlineQuickControls: Boolean,
   isVoiceActive: Boolean,
+  isHandsFreeStandby: Boolean = false,
+  wakeWord: String = "Cole",
   onOpenLiveVoice: () -> Unit,
   onQuickControl: (QuickControlAction) -> Unit,
   onInvokeSkill: (AgentSkill) -> Unit,
@@ -1677,21 +1684,28 @@ private fun EmptyConsoleHero(
       }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
       Text(
-        text = if (isVoiceActive) "Listening…" else "$greeting • I'm ${agent.name}",
+        text =
+          when {
+            isHandsFreeStandby && isVoiceActive -> "Hands-free • Say \"Hey $wakeWord\""
+            isVoiceActive -> "Listening…"
+            else -> "$greeting • I'm ${agent.name}"
+          },
         style = MaterialTheme.typography.headlineSmall,
         color = MaterialTheme.colorScheme.onSurface,
       )
       Spacer(modifier = Modifier.height(2.dp))
       Text(
-        text = "Speak naturally, I'm here to help!",
+        text =
+          if (isHandsFreeStandby && isVoiceActive) "No buttons needed — just speak naturally!"
+          else "Speak naturally, I'm here to help!",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
 
     AuraGradientPillButton(
-      label = if (isVoiceActive) "Stop" else "Talk to ${agent.name}",
-      isStopStyle = isVoiceActive,
+      label = if (isVoiceActive && !isHandsFreeStandby) "Stop" else "Talk to ${agent.name}",
+      isStopStyle = isVoiceActive && !isHandsFreeStandby,
       onClick = onOpenLiveVoice,
       modifier = Modifier.testTag("hero_live_voice_pill"),
     )

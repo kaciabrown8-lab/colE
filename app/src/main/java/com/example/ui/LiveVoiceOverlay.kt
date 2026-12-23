@@ -66,6 +66,7 @@ fun LiveVoiceOverlay(
     when {
       isSpeaking -> "Speaking…"
       isThinking -> "Thinking…"
+      voiceState.isPausedForSpeech -> "Pausing…"
       voiceState.isListening -> "Listening…"
       else -> "Ready"
     }
@@ -179,8 +180,9 @@ fun LiveVoiceOverlay(
           Text(
             text =
               when {
-                isSpeaking -> "Tap Stop to interrupt and speak"
+                isSpeaking -> "Speak or tap Stop to interrupt"
                 isThinking -> "Processing your request…"
+                autoContinue -> "Hands-free active • Say \"stop listening\" to pause"
                 else -> "Speak naturally, I'm here to help!"
               },
             style = MaterialTheme.typography.bodyMedium,
@@ -289,7 +291,7 @@ fun LiveVoiceOverlay(
 
           Spacer(modifier = Modifier.height(10.dp))
           Text(
-            text = if (autoContinue) "Free forever • Say \"Hey $agentName, let's chat\"" else "Tap to talk",
+            text = if (autoContinue) "Zero-touch hands-free • Say \"Hey $agentName\" anytime" else "Tap to talk",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

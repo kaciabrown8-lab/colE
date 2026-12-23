@@ -95,6 +95,69 @@ object WakePhraseDetector {
 
     return matchesWakeWord(clean, agentName)
   }
+
+  /**
+   * Strips leading wake phrase ("Hey Cole", "Hi Cole", "OK Cole", or direct "Cole,")
+   * and returns the spoken command remainder, if any.
+   */
+  fun stripWakePrefix(transcript: String, agentName: String = "Cole"): String {
+    val candidates = buildCandidates(agentName).sortedByDescending { it.length }
+    val escaped = candidates.joinToString("|") { Regex.escape(it) }
+    val greetingWake = Regex("^.*?(?:hey|hi|ok|okay)\\s+(?:$escaped)\\b[,.:;!?\\s]*", RegexOption.IGNORE_CASE)
+    val strippedGreeting = transcript.replace(greetingWake, "").trim()
+    if (strippedGreeting != transcript.trim()) {
+      return strippedGreeting
+    }
+    val directWake = Regex("^(?:$escaped)\\b[,.:;!?\\s]+", RegexOption.IGNORE_CASE)
+    return transcript.replace(directWake, "").trim()
+  }
+
+  /**
+   * Matches spoken phrases that return Cole to passive wake-word standby without touching buttons.
+   */
+  fun matchesStandbyCommand(transcript: String): Boolean {
+    val clean = normalize(transcript)
+    if (clean.isEmpty()) return false
+    val standbyPhrases = listOf(
+      "stop listening",
+      "go to sleep",
+      "stand by",
+      "standby",
+      "pause listening",
+      "never mind",
+      "nevermind",
+      "that's all",
+      "thats all",
+      "you can stop",
+      "dismiss",
+      "bye cole",
+      "goodbye cole",
+      "sleep mode",
+    )
+    return standbyPhrases.any { clean == it || clean.contains(it) }
+  }
+
+  /**
+   * Matches short spoken confirmations for pending hands-free background approvals.
+   */
+  fun matchesConfirmCommand(transcript: String): Boolean {
+    val clean = normalize(transcript)
+    if (clean.isEmpty()) return false
+    val exact = setOf("yes", "yeah", "yep", "sure", "ok", "okay", "approve", "approved", "confirm", "do it", "go ahead", "run it", "yes please", "allow")
+    if (clean in exact) return true
+    return clean.startsWith("yes ") || clean.startsWith("approve ") || clean.startsWith("go ahead") || clean.startsWith("confirm ")
+  }
+
+  /**
+   * Matches short spoken denials for pending hands-free background approvals.
+   */
+  fun matchesDenyCommand(transcript: String): Boolean {
+    val clean = normalize(transcript)
+    if (clean.isEmpty()) return false
+    val exact = setOf("no", "nope", "deny", "denied", "cancel", "stop", "don't", "dont", "reject", "no thanks", "skip")
+    if (clean in exact) return true
+    return clean.startsWith("no ") || clean.startsWith("deny ") || clean.startsWith("cancel ") || clean.startsWith("don't ")
+  }
 }
 
 object DeviceActionExecutor {

@@ -34,6 +34,11 @@ private const val KEY_AI_VOICE_MUTED = "ai_voice_muted"
 private const val KEY_THEME_MODE = "app_theme_mode"
 private const val KEY_GLOBAL_MODEL = "global_model_option"
 private const val KEY_AGENT_MODEL_PREFIX = "agent_model_"
+private const val KEY_HANDS_FREE_ALWAYS_LISTEN = "hands_free_always_listen"
+private const val KEY_HANDS_FREE_AUTO_CONTINUE = "hands_free_auto_continue"
+private const val KEY_PREFER_OFFLINE_STT = "prefer_offline_stt"
+private const val KEY_BACKGROUND_SPOKEN_REPLY = "background_spoken_reply"
+private const val KEY_CUSTOM_WAKE_WORD = "custom_wake_word"
 
 enum class AppThemeMode(val label: String) {
   DARK("Dark (Aura)"),
@@ -223,6 +228,75 @@ object ProactivePreferences {
     return all.entries
       .filter { it.key.startsWith(KEY_AGENT_MODEL_PREFIX) && it.value is String }
       .associate { it.key.removePrefix(KEY_AGENT_MODEL_PREFIX) to (it.value as String) }
+  }
+
+  fun isHandsFreeAlwaysListenEnabled(context: Context): Boolean =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_HANDS_FREE_ALWAYS_LISTEN, true)
+
+  fun setHandsFreeAlwaysListenEnabled(context: Context, enabled: Boolean) {
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_HANDS_FREE_ALWAYS_LISTEN, enabled)
+      .apply()
+  }
+
+  fun isAutoContinueVoiceEnabled(context: Context): Boolean =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_HANDS_FREE_AUTO_CONTINUE, true)
+
+  fun setAutoContinueVoiceEnabled(context: Context, enabled: Boolean) {
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_HANDS_FREE_AUTO_CONTINUE, enabled)
+      .apply()
+  }
+
+  fun isPreferOfflineRecognitionEnabled(context: Context): Boolean =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_PREFER_OFFLINE_STT, false)
+
+  fun setPreferOfflineRecognitionEnabled(context: Context, enabled: Boolean) {
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_PREFER_OFFLINE_STT, enabled)
+      .apply()
+  }
+
+  fun isBackgroundSpokenReplyEnabled(context: Context): Boolean =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_BACKGROUND_SPOKEN_REPLY, true)
+
+  fun setBackgroundSpokenReplyEnabled(context: Context, enabled: Boolean) {
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_BACKGROUND_SPOKEN_REPLY, enabled)
+      .apply()
+  }
+
+  fun getCustomWakeWord(context: Context): String =
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_CUSTOM_WAKE_WORD, "Cole")
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?: "Cole"
+
+  fun setCustomWakeWord(context: Context, wakeWord: String) {
+    val clean = wakeWord.trim().take(24).ifEmpty { "Cole" }
+    context
+      .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_CUSTOM_WAKE_WORD, clean)
+      .apply()
   }
 }
 

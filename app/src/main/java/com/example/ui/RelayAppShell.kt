@@ -85,11 +85,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.voice.ColeBackgroundService
 import com.example.R
 import com.example.actions.ApprovalStatus
 import com.example.actions.BackgroundApprovalManager
@@ -182,6 +186,24 @@ fun RelayAppShell(
   var ttsServerConfig by remember { mutableStateOf(VoiceStudioStore.loadServerConfig(context)) }
   var aiVoiceVolume by remember { mutableStateOf(ProactivePreferences.getAiVoiceVolume(context)) }
   var isAiVoiceMuted by remember { mutableStateOf(ProactivePreferences.isAiVoiceMuted(context)) }
+  var handsFreeAlwaysListen by remember {
+    mutableStateOf(ProactivePreferences.isHandsFreeAlwaysListenEnabled(context))
+  }
+  var autoContinueVoice by remember {
+    mutableStateOf(ProactivePreferences.isAutoContinueVoiceEnabled(context))
+  }
+  var preferOfflineRecognition by remember {
+    mutableStateOf(ProactivePreferences.isPreferOfflineRecognitionEnabled(context))
+  }
+  var backgroundSpokenReply by remember {
+    mutableStateOf(ProactivePreferences.isBackgroundSpokenReplyEnabled(context))
+  }
+  var customWakeWord by remember {
+    mutableStateOf(ProactivePreferences.getCustomWakeWord(context))
+  }
+  var isAppInForeground by remember { mutableStateOf(true) }
+  var awaitingWakeCommand by remember { mutableStateOf(false) }
+  var isVoiceTestActive by remember { mutableStateOf(false) }
   val installedVoices by voiceReader.installedVoices.collectAsStateWithLifecycle()
   val allApprovalRequests by PendingApprovalStore.requests.collectAsStateWithLifecycle()
   val pendingApprovals = remember(allApprovalRequests) { allApprovalRequests.filter { it.status == ApprovalStatus.PENDING } }
@@ -390,6 +412,15 @@ fun RelayAppShell(
   val latestResponseCalibration by rememberUpdatedState(responseCalibration)
   val latestIsOnline by rememberUpdatedState(isOnline)
   val latestModelOption by rememberUpdatedState(effectiveModelOption)
+  val latestCustomWakeWord by rememberUpdatedState(customWakeWord)
+  val latestHandsFreeAlwaysListen by rememberUpdatedState(handsFreeAlwaysListen)
+  val latestAutoContinueVoice by rememberUpdatedState(autoContinueVoice)
+  val latestAwaitingWakeCommand by rememberUpdatedState(awaitingWakeCommand)
+
+  val hasMicNow: () -> Boolean = {
+    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+      PackageManager.PERMISSION_GRANTED
+  }
 
   val liveVoiceController =
     remember(context) {
@@ -397,47 +428,163 @@ fun RelayAppShell(
         context = context,
         onFinalTranscript = { transcript ->
           val agent = latestAgentForVoice
-          if (WakePhraseDetector.matchesLiveTrigger(transcript, agent.name)) {
-            showLiveOverlay = true
-            voiceReader.readText("Live", "I'm here. What's on your mind?")
-          } else {
+          val wakeWord = latestCustomWakeWord
+          val liveOpen = latestShowLiveOverlay
+          val isStandbyMode = !liveOpen && latestHandsFreeAlwaysListen
+
+          // Helper to run a full spoken conversational turn
+          val dispatchTurn: (String, Boolean) -> Unit = { utterance, openLive ->
+            if (openLive) showLiveOverlay = true
+            awaitingWakeCommand = false
             val currentHist =
               if (latestEphemeralMode) latestEphemeralMessages
               else (latestMessagesState as? DataState.Success)?.data ?: emptyList()
-            val liveOpen = latestShowLiveOverlay
             viewModel.runConversationalTurn(
               context = context,
-              utterance = transcript,
+              utterance = utterance,
               attachedImage = null,
               activeAgent = agent,
               activeMemories = latestActiveMemories,
               currentHistory = currentHist,
               openGoals = latestMissions,
               responseCalibration = latestResponseCalibration,
-              isLiveVoice = liveOpen,
+              isLiveVoice = openLive || liveOpen,
               isOnline = latestIsOnline,
               preferredModelOption = latestModelOption,
               onSpeakReply = { spoken ->
-                if (latestShowLiveOverlay) {
+                if (openLive || latestShowLiveOverlay) {
                   voiceReader.readText(agent.name, spoken)
                 }
               },
             )
+          }
+
+          if (isStandbyMode) {
+            if (latestAwaitingWakeCommand) {
+              if (WakePhraseDetector.matchesStandbyCommand(transcript)) {
+                awaitingWakeCommand = false
+                voiceReader.readText(agent.name, "Standing by.")
+              } else {
+                val cmd =
+                  if (WakePhraseDetector.matchesWakeWord(transcript, wakeWord)) {
+                    WakePhraseDetector.stripWakePrefix(transcript, wakeWord).ifBlank { transcript }
+                  } else {
+                    transcript
+                  }
+                dispatchTurn(cmd, true)
+              }
+            } else if (WakePhraseDetector.matchesWakeWord(transcript, wakeWord)) {
+              val remainder = WakePhraseDetector.stripWakePrefix(transcript, wakeWord)
+              if (remainder.length >= 2 && !WakePhraseDetector.matchesLiveTrigger(transcript, wakeWord)) {
+                dispatchTurn(remainder, true)
+              } else {
+                showLiveOverlay = true
+                awaitingWakeCommand = true
+                voiceReader.readText(agent.name, "I'm listening.")
+              }
+            }
+            // Ignore casual background chatter while in wake-word standby
+            return@LiveVoiceController
+          }
+
+          // Active Live Voice hands-free conversation
+          if (liveOpen && WakePhraseDetector.matchesStandbyCommand(transcript)) {
+            awaitingWakeCommand = false
+            voiceReader.readText(agent.name, "Standing by.")
+            showLiveOverlay = false
+            return@LiveVoiceController
+          }
+
+          val cleaned =
+            if (WakePhraseDetector.matchesWakeWord(transcript, wakeWord)) {
+              WakePhraseDetector.stripWakePrefix(transcript, wakeWord)
+            } else {
+              transcript
+            }
+
+          if (WakePhraseDetector.matchesLiveTrigger(transcript, wakeWord) || cleaned.isBlank()) {
+            showLiveOverlay = true
+            voiceReader.readText(agent.name, "I'm here. What's on your mind?")
+          } else {
+            dispatchTurn(cleaned, liveOpen)
+          }
+        },
+        onPartialTranscript = { partial ->
+          if (!latestShowLiveOverlay && latestHandsFreeAlwaysListen) {
+            if (WakePhraseDetector.matchesWakeWord(partial, latestCustomWakeWord)) {
+              awaitingWakeCommand = true
+            }
           }
         },
       )
     }
   val liveVoiceState by liveVoiceController.state.collectAsStateWithLifecycle()
 
-  DisposableEffect(liveVoiceController) {
-    onDispose { liveVoiceController.release() }
+  // Sync offline preference with connectivity and user preference
+  LaunchedEffect(preferOfflineRecognition, isOnline) {
+    liveVoiceController.setPreferOffline(preferOfflineRecognition || !isOnline)
+  }
+
+  // Hand off microphone cleanly between background service and foreground app
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, liveVoiceController) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          isAppInForeground = true
+          ColeBackgroundService.pauseForForeground(context)
+          if (latestHandsFreeAlwaysListen && hasMicNow()) {
+            liveVoiceController.setContinuousMode(true)
+          }
+        }
+        Lifecycle.Event.ON_PAUSE -> {
+          isAppInForeground = false
+          liveVoiceController.setContinuousMode(false)
+          if (ProactivePreferences.isBackgroundWakeEnabled(context)) {
+            ColeBackgroundService.resumeAfterForeground(context)
+          }
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      liveVoiceController.release()
+      if (ProactivePreferences.isBackgroundWakeEnabled(context)) {
+        ColeBackgroundService.resumeAfterForeground(context)
+      }
+    }
+  }
+
+  // Auto-start hands-free listening as soon as permission is granted & toggle is ON (zero buttons!)
+  LaunchedEffect(isAppInForeground, handsFreeAlwaysListen, showLiveOverlay, autoContinueVoice, isVoiceTestActive) {
+    if (!isAppInForeground) return@LaunchedEffect
+    if (isVoiceTestActive) {
+      liveVoiceController.setContinuousMode(false)
+      ColeBackgroundService.pauseForForeground(context)
+      return@LaunchedEffect
+    }
+    val wantContinuous =
+      (handsFreeAlwaysListen && hasMicNow()) || (showLiveOverlay && autoContinueVoice && hasMicNow())
+    liveVoiceController.setContinuousMode(wantContinuous)
+  }
+
+  // Echo-free pause while Cole is speaking, thinking, or calibrating voice
+  val isColeSpeaking = readerState.isActive && readerState.isPlaying
+  LaunchedEffect(isColeSpeaking, isLiveTurnRunning, isVoiceTestActive) {
+    if (isColeSpeaking || isLiveTurnRunning || isVoiceTestActive) {
+      liveVoiceController.pauseForSpeech()
+    } else {
+      liveVoiceController.resumeAfterSpeech()
+    }
   }
 
   val micPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       if (granted) {
         showLiveOverlay = true
-        liveVoiceController.startListening()
+        liveVoiceController.setContinuousMode(true)
       } else {
         scope.launch {
           snackbarHostState.showSnackbar("Microphone permission is needed for Live voice chat.")
@@ -446,11 +593,9 @@ fun RelayAppShell(
     }
 
   val openLiveVoice: () -> Unit = {
-    val hasMic =
-      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-        PackageManager.PERMISSION_GRANTED
-    if (hasMic) {
+    if (hasMicNow()) {
       showLiveOverlay = true
+      liveVoiceController.setContinuousMode(autoContinueVoice || handsFreeAlwaysListen)
       liveVoiceController.startListening()
     } else {
       micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -749,6 +894,8 @@ fun RelayAppShell(
                   onClearExecutedActions = viewModel::clearLastActions,
                   showInlineQuickControls = !isWide,
                   isVoiceActive = liveVoiceState.isListening,
+                  isHandsFreeStandby = handsFreeAlwaysListen && !showLiveOverlay,
+                  wakeWord = customWakeWord,
                   onQuickControl = handleQuickControl,
                   isOnline = isOnline,
                   selectedModelOption = effectiveModelOption,
@@ -1002,6 +1149,42 @@ fun RelayAppShell(
                             }
                           },
                           memories = activeMemories,
+                          handsFreeAlwaysListen = handsFreeAlwaysListen,
+                          onToggleHandsFreeAlwaysListen = { enabled ->
+                            handsFreeAlwaysListen = enabled
+                            ProactivePreferences.setHandsFreeAlwaysListenEnabled(context, enabled)
+                          },
+                          autoContinueVoice = autoContinueVoice,
+                          onToggleAutoContinueVoice = { enabled ->
+                            autoContinueVoice = enabled
+                            ProactivePreferences.setAutoContinueVoiceEnabled(context, enabled)
+                          },
+                          preferOfflineRecognition = preferOfflineRecognition,
+                          onTogglePreferOfflineRecognition = { enabled ->
+                            preferOfflineRecognition = enabled
+                            ProactivePreferences.setPreferOfflineRecognitionEnabled(context, enabled)
+                          },
+                          backgroundSpokenReply = backgroundSpokenReply,
+                          onToggleBackgroundSpokenReply = { enabled ->
+                            backgroundSpokenReply = enabled
+                            ProactivePreferences.setBackgroundSpokenReplyEnabled(context, enabled)
+                          },
+                          customWakeWord = customWakeWord,
+                          onChangeCustomWakeWord = { next ->
+                            val clean = next.trim().ifEmpty { "Cole" }
+                            customWakeWord = clean
+                            ProactivePreferences.setCustomWakeWord(context, clean)
+                          },
+                          onSetVoiceTestMicExclusive = { active ->
+                            isVoiceTestActive = active
+                          },
+                          onVoiceProfileChanged = { profile ->
+                            if (profile != null) {
+                              scope.launch {
+                                snackbarHostState.showSnackbar("Voice calibrated for ${profile.ownerName} (${profile.timbreLabel})")
+                              }
+                            }
+                          },
                         )
                       SettingsSubTab.VOICE ->
                         VoiceStudioScreen(
@@ -1112,13 +1295,17 @@ fun RelayAppShell(
           lastUserTranscript = lastVoiceTranscript,
           lastAgentReply = lastVoiceReply,
           recentActions = lastExecutedActions,
-          autoContinue = true,
+          autoContinue = autoContinueVoice || handsFreeAlwaysListen,
           onToggleMic = {
             if (liveVoiceState.isListening) liveVoiceController.stopListening()
-            else liveVoiceController.startListening()
+            else {
+              liveVoiceController.setContinuousMode(autoContinueVoice || handsFreeAlwaysListen)
+              liveVoiceController.startListening()
+            }
           },
           onInterruptAndListen = {
             voiceReader.stopAndClose()
+            liveVoiceController.setContinuousMode(autoContinueVoice || handsFreeAlwaysListen)
             liveVoiceController.startListening()
           },
           onQuickPrompt = { sample ->
@@ -1143,9 +1330,12 @@ fun RelayAppShell(
             )
           },
           onClose = {
-            liveVoiceController.stopListening()
             voiceReader.stopAndClose()
+            awaitingWakeCommand = false
             showLiveOverlay = false
+            if (!handsFreeAlwaysListen) {
+              liveVoiceController.stopListening()
+            }
           },
         )
       }
