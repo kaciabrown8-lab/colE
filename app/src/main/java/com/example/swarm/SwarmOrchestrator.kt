@@ -22,13 +22,66 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeout
 
 /**
- * Multi-agent swarm runner and diagnostic doctor inspired by ruvnet/ruflo.
- * Uses Firebase AI Logic when online and cleanly degrades to local multi-role synthesis offline.
+ * Central 8-Agent Orchestrator and live System Doctor.
+ * Invokes only the relevant specialist agents, grounds them in scoped memory + uploaded documents,
+ * and synthesizes one unified, consistent Cole response (never competing personalities).
  */
 object SwarmOrchestrator {
   private const val PRIMARY_MODEL = "gemini-4-hydrogen"
   private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
   private const val WORKER_TIMEOUT_MS = 22_000L
+
+  /**
+   * Automatically selects the best 3–5 specialist agents for a task when the user hasn't pinned specific roles.
+   */
+  fun selectSpecialists(
+    task: String,
+    topology: SwarmTopology,
+    hasDocument: Boolean = false,
+    manualSelection: Set<SwarmRole> = emptySet(),
+  ): List<SwarmRole> {
+    if (manualSelection.isNotEmpty()) {
+      return SwarmRole.entries.filter { it in manualSelection }
+    }
+    val lower = task.lowercase()
+    val chosen = LinkedHashSet<SwarmRole>()
+
+    // Always ground complex work with Reasoning + Planning
+    chosen += SwarmRole.REASONING
+
+    if (
+      listOf("code", "kotlin", "python", "api", "bug", "error", "debug", "app", "architecture", "sql", "build").any { it in lower } ||
+      hasDocument
+    ) {
+      chosen += SwarmRole.TECHNICAL
+    }
+    if (listOf("idea", "brand", "write", "script", "design", "story", "creative", "campaign", "slogan").any { it in lower }) {
+      chosen += SwarmRole.CREATIVE
+    }
+    if (listOf("research", "compare", "fact", "source", "study", "market", "learn", "explain").any { it in lower }) {
+      chosen += SwarmRole.RESEARCH
+    }
+    if (listOf("voice", "speak", "talk", "audio", "podcast", "read aloud", "script").any { it in lower }) {
+      chosen += SwarmRole.VOICE
+    }
+    if (listOf("plan", "launch", "schedule", "goal", "checklist", "roadmap", "task", "week", "project").any { it in lower }) {
+      chosen += SwarmRole.PLANNING
+    }
+    if (listOf("remember", "memory", "history", "previous", "note", "context").any { it in lower } || hasDocument) {
+      chosen += SwarmRole.MEMORY
+    }
+    if (listOf("permission", "privacy", "security", "safe", "risk", "auth", "delete", "send", "share", "deploy").any { it in lower }) {
+      chosen += SwarmRole.SAFETY
+    }
+
+    // Ensure rich balanced orchestration (at least 3 specialists, max 5 for speed/clarity)
+    if (SwarmRole.PLANNING !in chosen) chosen += SwarmRole.PLANNING
+    if (SwarmRole.SAFETY !in chosen && chosen.size < 4) chosen += SwarmRole.SAFETY
+    if (SwarmRole.MEMORY !in chosen && chosen.size < 4) chosen += SwarmRole.MEMORY
+
+    val maxCount = if (topology == SwarmTopology.HYBRID) 5 else 4
+    return chosen.take(maxCount)
+  }
 
   suspend fun runSwarm(
     task: String,
@@ -38,17 +91,34 @@ object SwarmOrchestrator {
     patterns: List<SwarmPattern>,
     isOnline: Boolean,
     preferredModel: ModelOption,
+    memoryScope: MemoryScope = MemoryScope.ALL,
+    documentName: String? = null,
+    documentContent: String? = null,
+    manualSpecialists: Set<SwarmRole> = emptySet(),
     onStageChanged: (String) -> Unit = {},
   ): SwarmRun {
     val startMs = System.currentTimeMillis()
     val cleanTask = task.trim()
-    val matched = SemanticMemoryMatcher.search(cleanTask, memories, patterns, limit = 5)
+    val hasDoc = !documentContent.isNullOrBlank()
+    val specialists = selectSpecialists(cleanTask, topology, hasDoc, manualSpecialists)
+    val matched = SemanticMemoryMatcher.search(cleanTask, memories, patterns, scope = memoryScope, limit = 5)
+
     val contextBlock =
-      if (matched.isEmpty()) {
-        "No closely matching local memories or saved patterns."
-      } else {
-        matched.joinToString("\n") { "- [${it.source} ${(it.score * 100).toInt()}%] ${it.title}: ${it.snippet}" }
-      }
+      buildString {
+        if (matched.isEmpty()) {
+          appendLine("No closely matching ${memoryScope.label.lowercase()} memories or saved patterns.")
+        } else {
+          appendLine("Scoped Memory Matches (${memoryScope.label}):")
+          matched.forEach { hit ->
+            appendLine("- [${hit.source} ${(hit.score * 100).toInt()}%] ${hit.title}: ${hit.snippet}")
+          }
+        }
+        if (hasDoc) {
+          appendLine()
+          appendLine("Attached Document (${documentName ?: "document.txt"}):")
+          appendLine(documentContent!!.take(6_000))
+        }
+      }.trim()
 
     val decision =
       ModelRouter.resolve(
@@ -58,8 +128,18 @@ object SwarmOrchestrator {
       )
 
     if (decision.isOffline) {
-      onStageChanged("Running offline multi-role swarm…")
-      return buildOfflineSwarm(cleanTask, topology, consensus, matched, startMs)
+      onStageChanged("Running offline ${specialists.size}-agent orchestration…")
+      return buildOfflineSwarm(
+        task = cleanTask,
+        topology = topology,
+        consensus = consensus,
+        matched = matched,
+        startMs = startMs,
+        memoryScope = memoryScope,
+        documentName = documentName,
+        documentContent = documentContent,
+        specialists = specialists,
+      )
     }
 
     val modelName =
@@ -69,56 +149,58 @@ object SwarmOrchestrator {
       val workers =
         when (topology) {
           SwarmTopology.HIERARCHICAL -> {
-            onStageChanged("Coordinator decomposing task…")
-            val lead = executeWorker(SwarmRole.COORDINATOR, cleanTask, contextBlock, modelName, "")
-            onStageChanged("Planner, Executor & Critic working…")
-            val specialists =
+            val leadRole = specialists.first()
+            val rest = specialists.drop(1)
+            onStageChanged("${leadRole.title} framing brief…")
+            val lead = executeWorker(leadRole, cleanTask, contextBlock, modelName, "")
+            if (rest.isNotEmpty()) {
+              onStageChanged("Running ${rest.size} specialist agent(s)…")
+            }
+            val subWorkers =
               coroutineScope {
-                listOf(SwarmRole.PLANNER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
-                  .map { role ->
-                    async {
-                      executeWorker(role, cleanTask, contextBlock, modelName, "Lead brief:\n${lead.output}")
-                    }
+                rest.map { role ->
+                  async {
+                    executeWorker(role, cleanTask, contextBlock, modelName, "Orchestrator brief:\n${lead.output}")
                   }
-                  .awaitAll()
+                }.awaitAll()
               }
-            listOf(lead) + specialists
+            listOf(lead) + subWorkers
           }
           SwarmTopology.MESH -> {
-            onStageChanged("Peer agents collaborating in parallel…")
+            onStageChanged("${specialists.size} specialist agents working in parallel…")
             coroutineScope {
-              listOf(SwarmRole.PLANNER, SwarmRole.RESEARCHER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
-                .map { role ->
-                  async { executeWorker(role, cleanTask, contextBlock, modelName, "") }
-                }
-                .awaitAll()
+              specialists.map { role ->
+                async { executeWorker(role, cleanTask, contextBlock, modelName, "") }
+              }.awaitAll()
             }
           }
           SwarmTopology.HYBRID -> {
-            onStageChanged("Lead setting guardrails for hybrid mesh…")
-            val lead = executeWorker(SwarmRole.COORDINATOR, cleanTask, contextBlock, modelName, "")
-            onStageChanged("Parallel peer mesh running…")
-            val peers =
+            val leadRole = SwarmRole.REASONING
+            val peers = specialists.filterNot { it == leadRole }.ifEmpty { listOf(SwarmRole.PLANNING) }
+            onStageChanged("Reasoning Agent setting guardrails…")
+            val lead = executeWorker(leadRole, cleanTask, contextBlock, modelName, "")
+            onStageChanged("Running ${peers.size} parallel peer specialists…")
+            val peerResults =
               coroutineScope {
-                listOf(SwarmRole.PLANNER, SwarmRole.RESEARCHER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
-                  .map { role ->
-                    async {
-                      executeWorker(role, cleanTask, contextBlock, modelName, "Coordinator guardrails:\n${lead.output}")
-                    }
+                peers.map { role ->
+                  async {
+                    executeWorker(role, cleanTask, contextBlock, modelName, "Orchestrator guardrails:\n${lead.output}")
                   }
-                  .awaitAll()
+                }.awaitAll()
               }
-            listOf(lead) + peers
+            listOf(lead) + peerResults
           }
         }
 
-      onStageChanged("Applying ${consensus.label} consensus…")
+      onStageChanged("Synthesizing unified Cole voice (${consensus.label})…")
       val synthesis = synthesizeConsensus(cleanTask, topology, consensus, workers, modelName)
       SwarmRun(
         id = UUID.randomUUID().toString(),
         task = cleanTask,
         topology = topology,
         consensus = consensus,
+        memoryScope = memoryScope,
+        documentName = documentName,
         workers = workers,
         synthesis = synthesis,
         matchedMemories = matched,
@@ -129,8 +211,18 @@ object SwarmOrchestrator {
     } catch (ce: CancellationException) {
       throw ce
     } catch (_: Throwable) {
-      onStageChanged("Cloud unavailable — completed via offline swarm")
-      buildOfflineSwarm(cleanTask, topology, consensus, matched, startMs)
+      onStageChanged("Cloud unavailable — completed offline")
+      buildOfflineSwarm(
+        task = cleanTask,
+        topology = topology,
+        consensus = consensus,
+        matched = matched,
+        startMs = startMs,
+        memoryScope = memoryScope,
+        documentName = documentName,
+        documentContent = documentContent,
+        specialists = specialists,
+      )
     }
   }
 
@@ -144,21 +236,22 @@ object SwarmOrchestrator {
     val t0 = System.currentTimeMillis()
     val roleInstruction =
       when (role) {
-        SwarmRole.COORDINATOR -> "You are the Swarm Lead. Break the objective into 3 clear priorities and flag key risks. Keep it under 80 words."
-        SwarmRole.PLANNER -> "You are the Planner. Give an ordered 3-step execution roadmap with concrete milestones. Keep it under 85 words."
-        SwarmRole.RESEARCHER -> "You are the Researcher. Highlight useful facts, constraints, assumptions, and relevant recalled memory items. Keep it under 85 words."
-        SwarmRole.EXECUTOR -> "You are the Executor. Describe the immediate first concrete actions to perform right now. Keep it under 85 words."
-        SwarmRole.CRITIC -> "You are the Critic. Identify blind spots, edge cases, and one high-leverage safeguard. Keep it under 80 words."
+        SwarmRole.REASONING -> "You are the Reasoning Agent. Analyze core structure, trade-offs, and key conclusions. Keep it under 80 words."
+        SwarmRole.RESEARCH -> "You are the Research Agent. Highlight essential facts, unknowns, and questions to verify. Keep it under 80 words."
+        SwarmRole.MEMORY -> "You are the Memory Agent. Ground the request in the recalled personal/project context and attached document. Keep it under 75 words."
+        SwarmRole.CREATIVE -> "You are the Creative Agent. Offer 2–3 fresh angles, framing ideas, or expressive touches. Keep it under 80 words."
+        SwarmRole.TECHNICAL -> "You are the Technical Agent. Give crisp engineering/tooling recommendations, structure, and implementation checks. Keep it under 85 words."
+        SwarmRole.VOICE -> "You are the Voice Agent. Suggest how to phrase or pace the spoken delivery clearly and naturally. Keep it under 70 words."
+        SwarmRole.PLANNING -> "You are the Planning Agent. Output an ordered 3-step roadmap with concrete milestones. Keep it under 85 words."
+        SwarmRole.SAFETY -> "You are the Safety Agent. Flag permissions, privacy checks, blind spots, and required user approvals. Keep it under 75 words."
       }
     val prompt =
       buildString {
         appendLine(roleInstruction)
         appendLine("Objective: $task")
-        appendLine("Recalled local context:\n$contextBlock")
-        if (sharedBrief.isNotBlank()) {
-          appendLine(sharedBrief)
-        }
-        appendLine("Be concise and practical. Plain text bullets only.")
+        appendLine("Context:\n$contextBlock")
+        if (sharedBrief.isNotBlank()) appendLine(sharedBrief)
+        appendLine("Plain text bullets only. Remember: your output feeds a single unified assistant voice.")
       }
     val model =
       Firebase.ai.generativeModel(
@@ -192,22 +285,24 @@ object SwarmOrchestrator {
     val strategyRule =
       when (consensus) {
         ConsensusStrategy.QUORUM -> "Keep ideas supported by the majority of agents and drop outliers."
-        ConsensusStrategy.RAFT -> "Prioritize the Coordinator/Lead direction and align all details to it."
+        ConsensusStrategy.RAFT -> "Prioritize the lead Orchestrator direction and align every detail to it."
         ConsensusStrategy.CRDT -> "Merge every non-conflicting actionable point cleanly without losing coverage."
-        ConsensusStrategy.GOSSIP -> "Refine the plan by explicitly addressing the Critic's risks and Executor's constraints."
+        ConsensusStrategy.GOSSIP -> "Refine the plan by explicitly addressing the Safety Agent's safeguards and Planning milestones."
       }
     val transcript = workers.joinToString("\n\n") { "### ${it.role.title}\n${it.output}" }
     val prompt =
       """
-      Synthesize a final unified answer for the user's objective using the ${topology.label} swarm and ${consensus.label} consensus.
+      You are Cole (personality blend: Satella warmth + Merlin strategic wisdom + Technologist precision).
+      Synthesize the specialist outputs below into ONE unified, consistent response — never sounding like competing agents.
+      Topology: ${topology.label} | Consensus: ${consensus.label}
       Rule: $strategyRule
       Objective: $task
 
-      Agent Outputs:
+      Specialist Inputs:
       $transcript
 
-      Output a crisp final action plan (under 140 words) with:
-      1. Consensus verdict (1 sentence)
+      Output a crisp final answer (under 150 words) with:
+      1. Unified recommendation (1–2 sentences)
       2. 3–4 concrete next actions
       """.trimIndent()
 
@@ -216,7 +311,7 @@ object SwarmOrchestrator {
         modelName = modelName,
         generationConfig =
           generationConfig {
-            maxOutputTokens = 420
+            maxOutputTokens = 440
             thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
           },
       )
@@ -226,7 +321,7 @@ object SwarmOrchestrator {
   }
 
   /**
-   * Deterministic offline swarm runner so the user can always decompose goals & recall local patterns without internet.
+   * Deterministic offline multi-agent orchestrator working with zero internet connection.
    */
   fun buildOfflineSwarm(
     task: String,
@@ -234,6 +329,10 @@ object SwarmOrchestrator {
     consensus: ConsensusStrategy,
     matched: List<SemanticMatch>,
     startMs: Long = System.currentTimeMillis(),
+    memoryScope: MemoryScope = MemoryScope.ALL,
+    documentName: String? = null,
+    documentContent: String? = null,
+    specialists: List<SwarmRole> = selectSpecialists(task, topology, !documentContent.isNullOrBlank()),
   ): SwarmRun {
     val clauses =
       task
@@ -243,47 +342,55 @@ object SwarmOrchestrator {
         .ifEmpty { listOf(task) }
 
     val recallLine =
-      if (matched.isEmpty()) "No local memory matched yet — run online or save a pattern after finishing."
+      if (matched.isEmpty()) "No ${memoryScope.label.lowercase()} memories matched yet."
       else "Matched ${matched.size} item(s): ${matched.joinToString(", ") { it.title }}."
 
-    val roles =
-      when (topology) {
-        SwarmTopology.HIERARCHICAL ->
-          listOf(SwarmRole.COORDINATOR, SwarmRole.PLANNER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
-        SwarmTopology.MESH ->
-          listOf(SwarmRole.PLANNER, SwarmRole.RESEARCHER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
-        SwarmTopology.HYBRID ->
-          listOf(SwarmRole.COORDINATOR, SwarmRole.PLANNER, SwarmRole.RESEARCHER, SwarmRole.EXECUTOR, SwarmRole.CRITIC)
+    val docHint =
+      if (!documentContent.isNullOrBlank()) {
+        val preview = documentContent.lineSequence().firstOrNull { it.isNotBlank() }?.take(90).orEmpty()
+        " Document \"${documentName ?: "file"}\" loaded (${documentContent.length} chars): \"$preview…\""
+      } else {
+        ""
       }
 
     val workers =
-      roles.map { role ->
+      specialists.map { role ->
         val body =
           when (role) {
-            SwarmRole.COORDINATOR ->
-              "Lead scoped ${clauses.size} workstream(s) under ${topology.label}: ${clauses.take(3).joinToString(" • ")}."
-            SwarmRole.PLANNER ->
+            SwarmRole.REASONING ->
+              "Scoped ${clauses.size} core workstream(s): ${clauses.take(3).joinToString(" • ")}."
+            SwarmRole.RESEARCH ->
+              "Identify unknown constraints before executing \"${clauses.first()}\".$docHint"
+            SwarmRole.MEMORY ->
+              recallLine + docHint
+            SwarmRole.CREATIVE ->
+              "Frame \"${clauses.first()}\" simply, test 2 quick variations, and keep the clearest approach."
+            SwarmRole.TECHNICAL ->
+              if (!documentContent.isNullOrBlank()) "Review \"${documentName ?: "file"}\" structure, dependencies, and edge cases."
+              else "Keep the technical path modular and verify offline/online behavior."
+            SwarmRole.VOICE ->
+              "Keep spoken reply to 1–2 short sentences with clear next step."
+            SwarmRole.PLANNING ->
               clauses.take(3).mapIndexed { i, c -> "${i + 1}. $c" }.joinToString("\n")
-            SwarmRole.RESEARCHER ->
-              recallLine
-            SwarmRole.EXECUTOR ->
-              "Start immediately with: \"${clauses.first()}\". Log progress as a goal or reminder in Cole."
-            SwarmRole.CRITIC ->
-              "Check dependencies, permissions, and offline limits before finalizing \"${clauses.last()}\"."
+            SwarmRole.SAFETY ->
+              "Confirm user permission before external sends, purchases, or destructive device actions."
           }
         SwarmWorkerResult(role = role, output = body, latencyMs = 2L, usedOnlineModel = false)
       }
 
     val synthesis =
       buildString {
-        appendLine("Offline ${consensus.label} verdict for ${topology.label} swarm:")
+        appendLine("Offline ${consensus.label} plan (${specialists.size} specialist agents):")
         clauses.take(3).forEachIndexed { idx, clause ->
-          appendLine("${idx + 1}. Complete: $clause")
+          appendLine("${idx + 1}. $clause")
+        }
+        if (!documentName.isNullOrBlank()) {
+          appendLine("Grounded in attached file: $documentName.")
         }
         if (matched.isNotEmpty()) {
           append("Reused context: ${matched.first().title}.")
         } else {
-          append("Tip: Reconnect anytime for full cloud multi-agent reasoning.")
+          append("Tip: Reconnect anytime for full cloud multi-agent synthesis.")
         }
       }.trim()
 
@@ -292,6 +399,8 @@ object SwarmOrchestrator {
       task = task,
       topology = topology,
       consensus = consensus,
+      memoryScope = memoryScope,
+      documentName = documentName,
       workers = workers,
       synthesis = synthesis,
       matchedMemories = matched,

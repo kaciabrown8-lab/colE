@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,10 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Hub
@@ -72,11 +76,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ai.ModelOption
+import com.example.core.AttachedDocument
+import com.example.core.DocumentUploadHelper
 import com.example.data.AgentMemory
 import com.example.swarm.ConsensusStrategy
 import com.example.swarm.DoctorCheckItem
 import com.example.swarm.DoctorFixAction
 import com.example.swarm.DoctorStatus
+import com.example.swarm.MemoryScope
 import com.example.swarm.SemanticMemoryMatcher
 import com.example.swarm.SwarmDoctor
 import com.example.swarm.SwarmOrchestrator
@@ -114,6 +121,10 @@ fun SwarmOrchestratorScreen(
   var taskInput by remember { mutableStateOf("") }
   var selectedTopology by remember { mutableStateOf(SwarmTopology.HIERARCHICAL) }
   var selectedConsensus by remember { mutableStateOf(ConsensusStrategy.QUORUM) }
+  var selectedMemoryScope by remember { mutableStateOf(MemoryScope.ALL) }
+  var manualSpecialists by remember { mutableStateOf<Set<SwarmRole>>(emptySet()) }
+  var attachedDocument by remember { mutableStateOf<AttachedDocument?>(null) }
+
   var isRunning by remember { mutableStateOf(false) }
   var stageText by remember { mutableStateOf<String?>(null) }
   var latestRun by remember { mutableStateOf<SwarmRun?>(null) }
@@ -121,6 +132,21 @@ fun SwarmOrchestratorScreen(
   var patterns by remember { mutableStateOf(SwarmPatternStore.loadPatterns(context)) }
   var patternQuery by remember { mutableStateOf("") }
   var doctorRefreshTick by remember { mutableIntStateOf(0) }
+
+  val docPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        scope.launch {
+          val doc = DocumentUploadHelper.readTextDocument(context, uri)
+          if (doc != null) {
+            attachedDocument = doc
+            onNotify("Attached ${doc.name} (${doc.charCount} chars)")
+          } else {
+            onNotify("Could not read that file. Pick a text, markdown, JSON, CSV, or code file.")
+          }
+        }
+      }
+    }
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
@@ -197,10 +223,10 @@ fun SwarmOrchestratorScreen(
   val runSwarmNow: () -> Unit = {
     val cleanTask = taskInput.trim()
     if (cleanTask.isBlank()) {
-      onNotify("Enter an objective for the swarm first.")
+      onNotify("Enter an objective for the orchestrator first.")
     } else if (!isRunning) {
       isRunning = true
-      stageText = "Matching semantic memories…"
+      stageText = "Selecting specialist agents…"
       scope.launch {
         val result =
           SwarmOrchestrator.runSwarm(
@@ -211,6 +237,10 @@ fun SwarmOrchestratorScreen(
             patterns = patterns,
             isOnline = isOnline,
             preferredModel = effectiveModelOption,
+            memoryScope = selectedMemoryScope,
+            documentName = attachedDocument?.name,
+            documentContent = attachedDocument?.content,
+            manualSpecialists = manualSpecialists,
             onStageChanged = { stage -> stageText = stage },
           )
         latestRun = result
@@ -229,7 +259,7 @@ fun SwarmOrchestratorScreen(
       contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      // 1. Multi-Agent Swarm Orchestrator Card
+      // 1. Central 8-Agent Orchestrator Card
       item {
         Surface(
           modifier = Modifier.fillMaxWidth().testTag("swarm_orchestrator_card"),
@@ -237,7 +267,7 @@ fun SwarmOrchestratorScreen(
           color = cardColor,
           border = cardBorder,
         ) {
-          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
               Box(
                 modifier = Modifier.size(38.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.16f)),
@@ -246,9 +276,11 @@ fun SwarmOrchestratorScreen(
                 Icon(Icons.Rounded.Hub, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
               }
               Column(modifier = Modifier.weight(1f)) {
-                Text("Swarm Orchestrator", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Central Orchestrator", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                  text = if (isOnline) "Online multi-agent team • ${effectiveModelOption.shortLabel}" else "Offline multi-role fallback ready",
+                  text =
+                    if (isOnline) "8 specialist agents • unified Cole voice (${effectiveModelOption.shortLabel})"
+                    else "Offline 8-agent orchestration ready",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -259,11 +291,93 @@ fun SwarmOrchestratorScreen(
               value = taskInput,
               onValueChange = { taskInput = it },
               modifier = Modifier.fillMaxWidth().testTag("swarm_task_input"),
-              label = { Text("Complex objective or plan") },
-              placeholder = { Text("e.g., Plan a weekend launch checklist and flag risks") },
+              label = { Text("Complex objective or question") },
+              placeholder = { Text("e.g., Review my architecture notes and plan the launch") },
               minLines = 2,
               maxLines = 4,
             )
+
+            // Zero-permission SAF Document Upload
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedButton(
+                onClick = { docPickerLauncher.launch(DocumentUploadHelper.SUPPORTED_MIME_TYPES) },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("swarm_attach_document_button"),
+              ) {
+                Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (attachedDocument == null) "Attach File" else "Change File")
+              }
+              val doc = attachedDocument
+              if (doc != null) {
+                Surface(
+                  modifier = Modifier.weight(1f),
+                  shape = RoundedCornerShape(12.dp),
+                  color = accentColor.copy(alpha = 0.12f),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "${doc.name} (${doc.charCount}c)",
+                      style = MaterialTheme.typography.labelSmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { attachedDocument = null }) {
+                      Icon(Icons.Rounded.Close, contentDescription = "Remove attached document", modifier = Modifier.size(16.dp))
+                    }
+                  }
+                }
+              }
+            }
+
+            Text("Memory Scope", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              MemoryScope.entries.forEach { scopeItem ->
+                FilterChip(
+                  selected = selectedMemoryScope == scopeItem,
+                  onClick = { selectedMemoryScope = scopeItem },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("swarm_scope_${scopeItem.name.lowercase()}"),
+                  label = { Text(scopeItem.label) },
+                )
+              }
+            }
+
+            Text("Specialist Agents (${if (manualSpecialists.isEmpty()) "Auto-select" else "${manualSpecialists.size} pinned"})", style = MaterialTheme.typography.labelLarge)
+            Row(
+              modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              FilterChip(
+                selected = manualSpecialists.isEmpty(),
+                onClick = { manualSpecialists = emptySet() },
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("swarm_role_auto"),
+                label = { Text("Auto") },
+              )
+              SwarmRole.entries.forEach { role ->
+                val pinned = role in manualSpecialists
+                FilterChip(
+                  selected = pinned,
+                  onClick = {
+                    manualSpecialists =
+                      if (pinned) manualSpecialists - role else manualSpecialists + role
+                  },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("swarm_role_${role.name.lowercase()}"),
+                  label = { Text(role.shortTag) },
+                )
+              }
+            }
 
             Text("Topology", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -279,11 +393,6 @@ fun SwarmOrchestratorScreen(
                 )
               }
             }
-            Text(
-              text = selectedTopology.subtitle,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             Text("Consensus Strategy", style = MaterialTheme.typography.labelLarge)
             Row(
@@ -299,11 +408,6 @@ fun SwarmOrchestratorScreen(
                 )
               }
             }
-            Text(
-              text = selectedConsensus.subtitle,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             Button(
               onClick = runSwarmNow,
@@ -313,18 +417,18 @@ fun SwarmOrchestratorScreen(
               if (isRunning) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(stageText ?: "Running swarm…")
+                Text(stageText ?: "Orchestrating…")
               } else {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Launch Swarm")
+                Text("Run Orchestrator")
               }
             }
           }
         }
       }
 
-      // 2. Latest Swarm Run Results
+      // 2. Unified Verdict + Specialist Activity Trace
       val run = latestRun
       if (run != null) {
         item {
@@ -342,12 +446,14 @@ fun SwarmOrchestratorScreen(
               ) {
                 Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = "${run.consensus.label} Consensus Verdict",
+                    text = "Unified Verdict (${run.consensus.label})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                   )
                   Text(
-                    text = "${run.topology.label} • ${run.modelLabel} • ${run.totalLatencyMs} ms",
+                    text =
+                      "${run.topology.label} • ${run.memoryScope.label} • ${run.workers.size} agents • ${run.totalLatencyMs} ms" +
+                        if (run.documentName != null) " • ${run.documentName}" else "",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
@@ -355,12 +461,12 @@ fun SwarmOrchestratorScreen(
                 IconButton(
                   onClick = {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Swarm Synthesis", run.synthesis))
-                    onNotify("Consensus verdict copied")
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Orchestrator Verdict", run.synthesis))
+                    onNotify("Unified verdict copied")
                   },
                   modifier = Modifier.testTag("swarm_copy_button"),
                 ) {
-                  Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy consensus verdict")
+                  Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy verdict")
                 }
               }
 
@@ -414,7 +520,7 @@ fun SwarmOrchestratorScreen(
                       summary = run.synthesis.take(280),
                     )
                   patterns = SwarmPatternStore.addOrUpdate(context, pattern)
-                  onNotify("Saved as reusable swarm pattern")
+                  onNotify("Saved as reusable pattern")
                 },
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("swarm_save_pattern_button"),
               ) {
@@ -439,14 +545,21 @@ fun SwarmOrchestratorScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = worker.role.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = roleColor(worker.role, isDark),
+                  )
+                  Text(
+                    text = worker.role.focus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
                 Text(
-                  text = worker.role.title,
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color = roleColor(worker.role, isDark),
-                )
-                Text(
-                  text = "${worker.role.shortTag} • ${worker.latencyMs} ms",
+                  text = "${worker.latencyMs} ms",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -468,7 +581,7 @@ fun SwarmOrchestratorScreen(
           Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Learned Patterns (${patterns.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-              text = "Successful swarm runs saved locally for semantic reuse on future goals.",
+              text = "Saved orchestration runs indexed locally for semantic reuse.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -484,7 +597,7 @@ fun SwarmOrchestratorScreen(
 
             if (visiblePatterns.isEmpty()) {
               Text(
-                text = if (patterns.isEmpty()) "No saved patterns yet. Launch a swarm and tap Save as Learned Pattern." else "No patterns match \"$patternQuery\".",
+                text = if (patterns.isEmpty()) "No saved patterns yet. Run the orchestrator and save a result." else "No patterns match \"$patternQuery\".",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -526,7 +639,7 @@ fun SwarmOrchestratorScreen(
                         selectedTopology = pattern.topology
                         selectedConsensus = pattern.consensus
                         patterns = SwarmPatternStore.incrementReuse(context, pattern.id)
-                        onNotify("Loaded pattern into swarm objective")
+                        onNotify("Loaded pattern into orchestrator")
                       },
                       modifier = Modifier.minimumInteractiveComponentSize(),
                     ) {
@@ -547,7 +660,7 @@ fun SwarmOrchestratorScreen(
         }
       }
 
-      // 4. System Doctor (Ruflo Doctor-inspired live health check)
+      // 4. System Doctor
       item {
         Surface(
           modifier = Modifier.fillMaxWidth().testTag("swarm_doctor_card"),
@@ -648,9 +761,12 @@ private fun DoctorCheckRow(
 @Composable
 private fun roleColor(role: SwarmRole, isDark: Boolean): Color =
   when (role) {
-    SwarmRole.COORDINATOR -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
-    SwarmRole.PLANNER -> if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
-    SwarmRole.RESEARCHER -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
-    SwarmRole.EXECUTOR -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-    SwarmRole.CRITIC -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    SwarmRole.REASONING -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    SwarmRole.RESEARCH -> if (isDark) Color(0xFF22D3EE) else Color(0xFF0891B2)
+    SwarmRole.MEMORY -> if (isDark) Color(0xFFC084FC) else Color(0xFF9333EA)
+    SwarmRole.CREATIVE -> if (isDark) Color(0xFFF472B6) else Color(0xFFDB2777)
+    SwarmRole.TECHNICAL -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+    SwarmRole.VOICE -> if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+    SwarmRole.PLANNING -> if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+    SwarmRole.SAFETY -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
   }

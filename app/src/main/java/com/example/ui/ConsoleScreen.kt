@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.History
@@ -216,6 +218,7 @@ fun ConsoleScreen(
 
   var promptInput by remember { mutableStateOf("") }
   var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+  var attachedDocument by remember { mutableStateOf<com.example.core.AttachedDocument?>(null) }
   var showSessionsSheet by remember { mutableStateOf(false) }
   var showAgentSheet by remember { mutableStateOf(false) }
   var showSkillsSheet by remember { mutableStateOf(false) }
@@ -286,6 +289,15 @@ fun ConsoleScreen(
       if (uri != null) {
         scope.launch {
           attachedBitmap = decodeScaledBitmap(context, uri)
+        }
+      }
+    }
+
+  val documentPickerLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        scope.launch {
+          attachedDocument = com.example.core.DocumentUploadHelper.readTextDocument(context, uri)
         }
       }
     }
@@ -860,6 +872,32 @@ fun ConsoleScreen(
           }
         }
 
+        val currentDoc = attachedDocument
+        if (currentDoc != null) {
+          Surface(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+          ) {
+            Row(
+              modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "${currentDoc.name} (${currentDoc.charCount} chars)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(onClick = { attachedDocument = null }) {
+                Icon(Icons.Rounded.Close, contentDescription = "Remove attached document", modifier = Modifier.size(16.dp))
+              }
+            }
+          }
+        }
+
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.Bottom,
@@ -896,6 +934,24 @@ fun ConsoleScreen(
               contentDescription = stringResource(id = R.string.attach_image_desc),
               tint =
                 if (attachedBitmap != null) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          IconButton(
+            onClick = {
+              documentPickerLauncher.launch(com.example.core.DocumentUploadHelper.SUPPORTED_MIME_TYPES)
+            },
+            enabled = !isSending,
+            modifier =
+              Modifier.minimumInteractiveComponentSize()
+                .testTag("attach_document_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AttachFile,
+              contentDescription = "Attach document",
+              tint =
+                if (attachedDocument != null) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
@@ -938,12 +994,19 @@ fun ConsoleScreen(
               KeyboardActions(
                 onSend = {
                   val textToSend = promptInput
-                  if (textToSend.isNotBlank() && !isSending) {
+                  val docToSend = attachedDocument
+                  if ((textToSend.isNotBlank() || docToSend != null) && !isSending) {
                     val img = attachedBitmap
+                    val combined =
+                      if (docToSend != null) {
+                        val header = textToSend.ifBlank { "Analyze this attached document:" }
+                        "$header\n\n[Attached File: ${docToSend.name}]\n${docToSend.content}"
+                      } else textToSend
                     promptInput = ""
                     attachedBitmap = null
+                    attachedDocument = null
                     onSendPrompt(
-                      textToSend,
+                      combined,
                       img,
                       activeAgent,
                       activeMemories,
@@ -961,12 +1024,19 @@ fun ConsoleScreen(
           FilledIconButton(
             onClick = {
               val textToSend = promptInput
-              if (textToSend.isNotBlank() && !isSending) {
+              val docToSend = attachedDocument
+              if ((textToSend.isNotBlank() || docToSend != null) && !isSending) {
                 val img = attachedBitmap
+                val combined =
+                  if (docToSend != null) {
+                    val header = textToSend.ifBlank { "Analyze this attached document:" }
+                    "$header\n\n[Attached File: ${docToSend.name}]\n${docToSend.content}"
+                  } else textToSend
                 promptInput = ""
                 attachedBitmap = null
+                attachedDocument = null
                 onSendPrompt(
-                  textToSend,
+                  combined,
                   img,
                   activeAgent,
                   activeMemories,

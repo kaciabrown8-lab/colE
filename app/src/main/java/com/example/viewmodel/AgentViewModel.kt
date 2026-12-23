@@ -11,9 +11,14 @@ import com.example.actions.ExecutedActionResult
 import com.example.actions.PlannedActionType
 import com.example.ai.AgentAiService
 import com.example.ai.AgentExecutionMode
+import com.example.ai.AutonomousSkillEngine
+import com.example.ai.AutonomousSkillMutation
 import com.example.ai.CommandRouter
 import com.example.ai.ConsoleCommand
 import com.example.ai.ConversationalPlanner
+import com.example.ai.SkillActionKind
+import com.example.ai.SkillAutonomyStore
+import com.example.ai.SkillUndoSnapshot
 import com.example.ai.CreativeMoveEntry
 import com.example.ai.CreativeSeed
 import com.example.ai.ModelOption
@@ -705,14 +710,58 @@ class AgentViewModel(
       ConsoleCommand.RegularPrompt -> Unit
     }
 
+    val autonomyCfg = SkillAutonomyStore.config.value
     val resolvedSkill =
       selectedSkill
         ?: if (cleanPrompt.startsWith("/")) {
           val cmdToken = cleanPrompt.substringBefore(' ').lowercase()
           enabledSkills.firstOrNull { it.command.lowercase() == cmdToken }
+        } else if (autonomyCfg.enabled && autonomyCfg.autoSelect) {
+          AutonomousSkillEngine.matchBestSkill(cleanPrompt, enabledSkills)?.also { matched ->
+            SkillAutonomyStore.recordAction(
+              context = null,
+              kind = SkillActionKind.SELECTED,
+              command = matched.command,
+              reason = "Auto-matched for: \"${cleanPrompt.take(48)}\"",
+            )
+          }
         } else {
           null
         }
+
+    // Auto-create a reusable skill in the background when the user defines a repeatable workflow
+    if (autonomyCfg.enabled && autonomyCfg.autoCreate && AutonomousSkillEngine.shouldAutoCreateSkill(cleanPrompt, enabledSkills)) {
+      viewModelScope.launch {
+        try {
+          val draft =
+            if (isOnline) {
+              runCatching {
+                val g = aiService.generateSkillDefinition(cleanPrompt)
+                AutonomousSkillMutation.Create(
+                  name = g.name,
+                  command = g.command,
+                  category = g.category,
+                  description = g.description,
+                  instructions = g.instructions,
+                  reason = "Auto-learned from your workflow prompt",
+                )
+              }.getOrElse { AutonomousSkillEngine.buildLocalSkillDraft(cleanPrompt) }
+            } else {
+              AutonomousSkillEngine.buildLocalSkillDraft(cleanPrompt)
+            }
+          repository
+            .createSkill(draft.name, draft.command, draft.category, draft.description, draft.instructions, true)
+            .onSuccess {
+              SkillAutonomyStore.recordAction(null, SkillActionKind.CREATED, draft.command, draft.reason)
+              _statusNotice.value = "Cole auto-learned skill ${draft.command}"
+            }
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (_: Throwable) {
+          // Non-fatal background auto-creation
+        }
+      }
+    }
 
     val isAntiAlgoTurn =
       antiAlgorithmSeed != null &&
@@ -1403,6 +1452,122 @@ class AgentViewModel(
       repository.deleteSkill(skillId).onFailure { err ->
         _aiError.value = err.localizedMessage ?: "Failed to delete skill."
       }
+    }
+  }
+
+  fun runAutonomousSkillOptimization(
+    context: Context,
+    isOnline: Boolean,
+    focusNote: String = "",
+  ) {
+    val cfg = SkillAutonomyStore.config.value
+    if (!cfg.enabled || !cfg.autoManage || _isGeneratingPlan.value) return
+    val currentSkills = (skillsState.value as? DataState.Success)?.data ?: emptyList()
+
+    viewModelScope.launch {
+      _aiError.value = null
+      _isGeneratingPlan.value = true
+      try {
+        val mutations =
+          AutonomousSkillEngine.planAutonomousMutations(
+            skills = currentSkills,
+            isOnline = isOnline,
+            focusNote = focusNote,
+          )
+        var applied = 0
+        for (m in mutations) {
+          when (m) {
+            is AutonomousSkillMutation.Create -> {
+              repository
+                .createSkill(m.name, m.command, m.category, m.description, m.instructions, true)
+                .onSuccess {
+                  applied++
+                  SkillAutonomyStore.recordAction(context, SkillActionKind.CREATED, m.command, m.reason)
+                }
+            }
+            is AutonomousSkillMutation.Update -> {
+              val old = currentSkills.firstOrNull { it.id == m.skillId }
+              repository
+                .updateSkill(m.skillId, m.name, m.command, m.category, m.description, m.instructions, m.enabled)
+                .onSuccess {
+                  applied++
+                  SkillAutonomyStore.recordAction(
+                    context,
+                    SkillActionKind.UPDATED,
+                    m.command,
+                    m.reason,
+                    undo = old?.let { SkillUndoSnapshot(it, SkillActionKind.UPDATED) },
+                  )
+                }
+            }
+            is AutonomousSkillMutation.Toggle -> {
+              repository
+                .toggleSkillEnabled(m.skill.id, m.targetEnabled)
+                .onSuccess {
+                  applied++
+                  val kind = if (m.targetEnabled) SkillActionKind.ENABLED else SkillActionKind.DISABLED
+                  SkillAutonomyStore.recordAction(
+                    context,
+                    kind,
+                    m.skill.command,
+                    m.reason,
+                    undo = SkillUndoSnapshot(m.skill, kind),
+                  )
+                }
+            }
+            is AutonomousSkillMutation.Delete -> {
+              repository
+                .deleteSkill(m.skill.id)
+                .onSuccess {
+                  applied++
+                  if (_activeSkillId.value == m.skill.id) _activeSkillId.value = null
+                  SkillAutonomyStore.recordAction(
+                    context,
+                    SkillActionKind.DELETED,
+                    m.skill.command,
+                    m.reason,
+                    undo = SkillUndoSnapshot(m.skill, SkillActionKind.DELETED),
+                  )
+                }
+            }
+          }
+        }
+        _statusNotice.value =
+          if (applied > 0) "Cole applied $applied autonomous skill update(s)"
+          else "Skill library is already clean and optimized"
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        _aiError.value = e.localizedMessage ?: "Autonomous skill optimization failed."
+      } finally {
+        _isGeneratingPlan.value = false
+      }
+    }
+  }
+
+  fun undoLastAutonomousSkillAction(context: Context) {
+    val snap = SkillAutonomyStore.undoSnapshot.value ?: return
+    val old = snap.originalSkill
+    viewModelScope.launch {
+      val cat = SkillCategory.fromRaw(old.category)
+      val restored =
+        when (snap.actionKind) {
+          SkillActionKind.DELETED ->
+            repository.createSkill(old.name, old.command, cat, old.description, old.instructions, old.enabled).map { Unit }
+          SkillActionKind.UPDATED ->
+            repository.updateSkill(old.id, old.name, old.command, cat, old.description, old.instructions, old.enabled)
+          SkillActionKind.ENABLED, SkillActionKind.DISABLED ->
+            repository.toggleSkillEnabled(old.id, old.enabled)
+          else -> Result.success(Unit)
+        }
+      restored
+        .onSuccess {
+          SkillAutonomyStore.clearUndo()
+          _statusNotice.value = "Restored ${old.command}"
+        }
+        .onFailure { err ->
+          _aiError.value = err.localizedMessage ?: "Could not undo skill change."
+        }
     }
   }
 

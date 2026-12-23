@@ -152,9 +152,22 @@ class ConversationalPlanner {
         isLiveVoice = isLiveVoice,
       )
 
+    val cognitiveTrace =
+      CognitivePipeline.analyze(
+        input = userUtterance,
+        memories = memories,
+        openGoals = openGoals,
+        hasImage = attachedImage != null,
+        hasDocument = userUtterance.contains("[Attached File:"),
+        isVoiceInput = isLiveVoice,
+        config = brainConfig,
+      )
+
     val instructions =
       buildString {
         appendLine(brainBlock)
+        appendLine()
+        appendLine(cognitiveTrace.toPromptAddendum())
         appendLine()
         appendLine("Persona: ${agent.name} (${agent.role})")
         if (isLiveVoice) {

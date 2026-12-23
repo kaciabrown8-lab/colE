@@ -49,6 +49,10 @@ class AdaptiveBrainTest {
         isLiveVoice = true,
       )
     assertTrue(supportivePrompt.contains("You are Cole"))
+    assertTrue(supportivePrompt.contains("Satella"))
+    assertTrue(supportivePrompt.contains("Merlin"))
+    assertTrue(supportivePrompt.contains("Technologist"))
+    assertTrue(supportivePrompt.contains("ONE consistent Cole voice"))
     assertTrue(supportivePrompt.contains("SUPPORTIVE"))
     assertTrue(supportivePrompt.contains("Humor: OFF"))
     assertTrue(supportivePrompt.contains("Calm Male"))

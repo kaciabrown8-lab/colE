@@ -131,6 +131,9 @@ data class BrainConfig(
   val proactivityLevel: ProactivityLevel = ProactivityLevel.HIGH,
   val humorEnabled: Boolean = true,
   val dismissedSuggestionKeys: Set<String> = emptySet(),
+  val intelligenceLevel: IntelligenceLevel = IntelligenceLevel.LEVEL_3,
+  val memoryDepth: MemoryDepth = MemoryDepth.FULL_KNOWLEDGE,
+  val weights: PersonalityWeights = PersonalityWeights(),
 )
 
 data class ProactiveSuggestion(
@@ -149,12 +152,31 @@ object BrainPreferences {
   private const val KEY_PROACTIVITY = "proactivity_level"
   private const val KEY_HUMOR = "humor_enabled"
   private const val KEY_DISMISSED = "dismissed_suggestions"
+  private const val KEY_LEVEL = "intelligence_level"
+  private const val KEY_MEMORY_DEPTH = "memory_depth"
+  private const val KEY_W_MERLIN = "weight_merlin"
+  private const val KEY_W_TECH = "weight_tech"
+  private const val KEY_W_SATELLA = "weight_satella"
+  private const val KEY_W_WIT = "weight_wit"
 
   private val _state = MutableStateFlow(BrainConfig())
   val state: StateFlow<BrainConfig> = _state.asStateFlow()
 
   fun load(context: Context): BrainConfig {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val level =
+      IntelligenceLevel.entries.firstOrNull { it.name == prefs.getString(KEY_LEVEL, null) }
+        ?: IntelligenceLevel.LEVEL_3
+    val depth =
+      MemoryDepth.entries.firstOrNull { it.name == prefs.getString(KEY_MEMORY_DEPTH, null) }
+        ?: MemoryDepth.FULL_KNOWLEDGE
+    val weights =
+      PersonalityWeights(
+        merlinWisdom = prefs.getInt(KEY_W_MERLIN, 35),
+        technologistInnovation = prefs.getInt(KEY_W_TECH, 30),
+        satellaDepth = prefs.getInt(KEY_W_SATELLA, 25),
+        playfulWit = prefs.getInt(KEY_W_WIT, 10),
+      )
     val cfg =
       BrainConfig(
         pinnedMode = AdaptiveMode.fromRaw(prefs.getString(KEY_PINNED_MODE, null)),
@@ -162,6 +184,9 @@ object BrainPreferences {
         proactivityLevel = ProactivityLevel.fromRaw(prefs.getString(KEY_PROACTIVITY, null)),
         humorEnabled = prefs.getBoolean(KEY_HUMOR, true),
         dismissedSuggestionKeys = prefs.getStringSet(KEY_DISMISSED, emptySet()).orEmpty().toSet(),
+        intelligenceLevel = level,
+        memoryDepth = depth,
+        weights = weights,
       )
     _state.value = cfg
     return cfg
@@ -176,6 +201,12 @@ object BrainPreferences {
       .putString(KEY_PROACTIVITY, config.proactivityLevel.name)
       .putBoolean(KEY_HUMOR, config.humorEnabled)
       .putStringSet(KEY_DISMISSED, config.dismissedSuggestionKeys)
+      .putString(KEY_LEVEL, config.intelligenceLevel.name)
+      .putString(KEY_MEMORY_DEPTH, config.memoryDepth.name)
+      .putInt(KEY_W_MERLIN, config.weights.merlinWisdom)
+      .putInt(KEY_W_TECH, config.weights.technologistInnovation)
+      .putInt(KEY_W_SATELLA, config.weights.satellaDepth)
+      .putInt(KEY_W_WIT, config.weights.playfulWit)
       .apply()
     _state.value = config
   }
@@ -218,43 +249,57 @@ object AdaptiveBrain {
       }
     }
 
+    fun hasPhrase(phrases: List<String>): Boolean =
+      phrases.any { phrase ->
+        if (phrase.contains(' ') || phrase.endsWith(" ")) phrase in lower
+        else Regex("\\b${Regex.escape(phrase)}\\b").containsMatchIn(lower)
+      }
+
     // Priority 1: Emergency & safety
     if (
-      listOf(
-        "emergency", "911", "hurt", "bleeding", "chest pain", "urgent",
-        "fire", "smoke", "panic", "help right now", "crisis", "locked out",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "emergency", "911", "hurt", "bleeding", "chest pain", "urgent",
+          "fire", "smoke", "panic", "help right now", "crisis", "locked out",
+        )
+      )
     ) {
       return AdaptiveMode.EMERGENCY
     }
 
     // Priority 2: Emotional / supportive
     if (
-      listOf(
-        "stressed", "overwhelmed", "anxious", "sad", "depressed", "burned out",
-        "burnt out", "frustrated", "lonely", "scared", "worried", "rough day",
-        "hard day", "i feel ", "feeling down",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "stressed", "overwhelmed", "anxious", "sad", "depressed", "burned out",
+          "burnt out", "frustrated", "lonely", "scared", "worried", "rough day",
+          "hard day", "i feel ", "feeling down",
+        )
+      )
     ) {
       return AdaptiveMode.SUPPORTIVE
     }
 
     // Priority 3: Educational / learning
     if (
-      listOf(
-        "teach me", "explain", "how does", "how do ", "what is ", "why does",
-        "tutorial", "learn ", "walk me through", "eli5", "for beginners", "quiz me",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "teach me", "explain", "how does", "how do ", "what is ", "why does",
+          "tutorial", "learn ", "walk me through", "eli5", "for beginners", "quiz me",
+        )
+      )
     ) {
       return AdaptiveMode.EDUCATIONAL
     }
 
     // Priority 4: Creative / brainstorming
     if (
-      listOf(
-        "brainstorm", "creative", "idea for", "ideas for", "story", "poem",
-        "slogan", "brand name", "song", "script", "design concept", "imagine",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "brainstorm", "creative", "idea for", "ideas for", "story", "poem",
+          "slogan", "brand name", "song", "script", "design concept", "imagine",
+        )
+      )
     ) {
       return AdaptiveMode.CREATIVE
     }
@@ -263,22 +308,26 @@ object AdaptiveBrain {
     if (
       executionMode == AgentExecutionMode.RESEARCH ||
       executionMode == AgentExecutionMode.LOOP ||
-      listOf(
-        "debug", "error", "stacktrace", "code", "kotlin", "python", "sql", "api",
-        "architecture", "compare", "analyze", "trade-off", "benchmark", "algorithm",
-        "calculate", "pros and cons", "audit",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "debug", "error", "stacktrace", "code", "kotlin", "python", "sql", "api",
+          "architecture", "compare", "analyze", "trade-off", "benchmark", "algorithm",
+          "calculate", "pros and cons", "audit",
+        )
+      )
     ) {
       return AdaptiveMode.ANALYTICAL
     }
 
     // Priority 6: Professional / business strategy
     if (
-      listOf(
-        "business", "startup", "resume", "email to", "proposal", "pitch",
-        "strategy", "meeting", "client", "roadmap", "budget", "marketing", "launch",
-        "interview", "quarterly", "kpi",
-      ).any { it in lower }
+      hasPhrase(
+        listOf(
+          "business", "company", "startup", "resume", "email to", "proposal", "pitch",
+          "strategy", "meeting", "client", "roadmap", "budget", "marketing", "launch",
+          "interview", "quarterly", "kpi",
+        )
+      )
     ) {
       return AdaptiveMode.PROFESSIONAL
     }
@@ -327,6 +376,9 @@ object AdaptiveBrain {
     return buildString {
       appendLine("Adaptive AI Brain — Master Personality Specification:")
       appendLine("- You are $agentName, an all-purpose digital AI companion (honestly an AI, never claiming human feelings or consciousness).")
+      appendLine("- Personality Blend (Unified Voice): Satella (warm, emotionally attuned, encouraging) + Merlin (wise, strategic mentor, big-picture clarity) + Technologist (precise, practical builder & problem-solver).")
+      appendLine("- Personality Weights: ${config.weights.normalizedSummary()} | Tier: ${config.intelligenceLevel.label} | Memory: ${config.memoryDepth.label}")
+      appendLine("- Single Identity Rule: Even when specialist agents collaborate behind the scenes (Reasoning, Research, Memory, Creative, Technical, Voice, Planning, Safety), synthesize their findings into ONE consistent $agentName voice.")
       appendLine("- Core Pillars: Adaptive Intelligence, Proactive Assistance, Playful Warmth, and Reliable Execution.")
       appendLine("- Active Mode: ${activeMode.label.uppercase()} — ${activeMode.directive}")
       appendLine("- Proactivity (${config.proactivityLevel.label}): ${config.proactivityLevel.directive}")

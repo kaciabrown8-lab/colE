@@ -2,12 +2,13 @@ package com.example.swarm
 
 import android.content.Context
 import com.example.data.AgentMemory
+import com.example.data.MemoryCategory
 import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Multi-agent coordination topologies modeled after Ruflo's swarm harness.
+ * Multi-agent coordination topologies modeled after Ruflo + unified Orchestrator architecture.
  */
 enum class SwarmTopology(
   val label: String,
@@ -15,20 +16,20 @@ enum class SwarmTopology(
 ) {
   HIERARCHICAL(
     label = "Hierarchical",
-    subtitle = "Coordinator delegates to specialists in stages",
+    subtitle = "Central orchestrator delegates to specialists in stages",
   ),
   MESH(
     label = "Mesh",
-    subtitle = "Peer agents analyze in parallel and cross-check",
+    subtitle = "Specialist agents run in parallel and cross-check",
   ),
   HYBRID(
     label = "Hybrid",
-    subtitle = "Coordinator guides parallel peer workers",
+    subtitle = "Orchestrator frames guardrails for parallel specialists",
   ),
 }
 
 /**
- * Consensus strategy used to reconcile outputs from multiple swarm agents.
+ * Consensus strategy used to reconcile outputs from specialist agents into one consistent voice.
  */
 enum class ConsensusStrategy(
   val label: String,
@@ -40,7 +41,7 @@ enum class ConsensusStrategy(
   ),
   RAFT(
     label = "Raft",
-    subtitle = "Coordinator acts as authoritative leader",
+    subtitle = "Orchestrator leads and aligns all specialists",
   ),
   CRDT(
     label = "CRDT",
@@ -48,19 +49,36 @@ enum class ConsensusStrategy(
   ),
   GOSSIP(
     label = "Gossip",
-    subtitle = "Iterative peer critique refines the final plan",
+    subtitle = "Iterative critique refines the unified plan",
   ),
 }
 
+/**
+ * Separates personal context vs. project knowledge for grounded semantic recall.
+ */
+enum class MemoryScope(val label: String) {
+  ALL("All Memory"),
+  PERSONAL("Personal"),
+  PROJECT("Project"),
+}
+
+/**
+ * The 8 dedicated specialist agents coordinated by the central Orchestrator.
+ * They collaborate behind the scenes and synthesize into one consistent Cole response.
+ */
 enum class SwarmRole(
   val title: String,
   val shortTag: String,
+  val focus: String,
 ) {
-  COORDINATOR("Coordinator", "Lead"),
-  PLANNER("Planner", "Plan"),
-  RESEARCHER("Researcher", "Recall"),
-  EXECUTOR("Executor", "Action"),
-  CRITIC("Critic", "Review"),
+  REASONING("Reasoning Agent", "Logic", "Analysis and problem-solving"),
+  RESEARCH("Research Agent", "Info", "Knowledge and key facts"),
+  MEMORY("Memory Agent", "Recall", "Personal and project context"),
+  CREATIVE("Creative Agent", "Ideas", "Ideas and content creation"),
+  TECHNICAL("Technical Agent", "Code", "Programming and engineering"),
+  VOICE("Voice Agent", "Speech", "Natural speech & clarity"),
+  PLANNING("Planning Agent", "Plan", "Goals and task management"),
+  SAFETY("Safety Agent", "Guard", "Permissions and safeguards"),
 }
 
 data class SwarmWorkerResult(
@@ -83,6 +101,8 @@ data class SwarmRun(
   val task: String,
   val topology: SwarmTopology,
   val consensus: ConsensusStrategy,
+  val memoryScope: MemoryScope,
+  val documentName: String?,
   val workers: List<SwarmWorkerResult>,
   val synthesis: String,
   val matchedMemories: List<SemanticMatch>,
@@ -128,7 +148,7 @@ data class DoctorCheckItem(
 
 /**
  * Lightweight on-device semantic similarity matcher using normalized token cosine overlap.
- * Grounded purely in user memories and saved swarm patterns — works fully offline.
+ * Supports Personal vs. Project memory scoping and works fully offline.
  */
 object SemanticMemoryMatcher {
   private val stopWords =
@@ -160,33 +180,50 @@ object SemanticMemoryMatcher {
     return (dot / (qMag * dMag)).coerceIn(0.0, 1.0)
   }
 
+  fun filterByScope(memories: List<AgentMemory>, scope: MemoryScope): List<AgentMemory> =
+    when (scope) {
+      MemoryScope.ALL -> memories
+      MemoryScope.PERSONAL ->
+        memories.filter {
+          it.category == MemoryCategory.PREFERENCE.name || it.category == MemoryCategory.FACT.name
+        }
+      MemoryScope.PROJECT ->
+        memories.filter {
+          it.category == MemoryCategory.PROJECT.name || it.category == MemoryCategory.WORKFLOW.name
+        }
+    }
+
   fun search(
     query: String,
     memories: List<AgentMemory>,
     patterns: List<SwarmPattern>,
+    scope: MemoryScope = MemoryScope.ALL,
     limit: Int = 5,
   ): List<SemanticMatch> {
     val qTokens = tokenize(query)
     if (qTokens.isEmpty()) return emptyList()
 
+    val scopedMemories = filterByScope(memories.filter { it.active }, scope)
+
     val memMatches =
-      memories
-        .filter { it.active }
-        .mapNotNull { mem ->
-          val docTokens = tokenize("${mem.title} ${mem.content} ${mem.category}")
-          val score = cosineScore(qTokens, docTokens)
-          if (score > 0.05) {
-            SemanticMatch(
-              id = "mem_${mem.id}",
-              title = mem.title.ifBlank { "Memory" },
-              snippet = mem.content.take(140),
-              source = "Memory",
-              score = score,
-            )
-          } else {
-            null
-          }
+      scopedMemories.mapNotNull { mem ->
+        val docTokens = tokenize("${mem.title} ${mem.content} ${mem.category}")
+        val score = cosineScore(qTokens, docTokens)
+        if (score > 0.05) {
+          val bucket =
+            if (mem.category == MemoryCategory.PROJECT.name || mem.category == MemoryCategory.WORKFLOW.name) "Project"
+            else "Personal"
+          SemanticMatch(
+            id = "mem_${mem.id}",
+            title = mem.title.ifBlank { "Memory" },
+            snippet = mem.content.take(140),
+            source = bucket,
+            score = score,
+          )
+        } else {
+          null
         }
+      }
 
     val patternMatches =
       patterns.mapNotNull { pattern ->
@@ -212,7 +249,7 @@ object SemanticMemoryMatcher {
 }
 
 /**
- * Local persistent store for self-learned swarm trajectories (Ruflo-inspired pattern cache).
+ * Local persistent store for self-learned swarm trajectories (pattern cache).
  */
 object SwarmPatternStore {
   private const val PREFS_NAME = "cole_swarm_store"

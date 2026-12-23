@@ -101,6 +101,7 @@ import com.example.ai.AgentAiService
 import com.example.ai.AntiAlgorithmEngine
 import com.example.ai.BrainPreferences
 import com.example.ai.ModelOption
+import com.example.ai.SkillAutonomyStore
 import com.example.audio.LiveVoiceController
 import com.example.audio.VoiceReaderController
 import com.example.audio.VoiceStudioStore
@@ -203,6 +204,7 @@ fun RelayAppShell(
 
   LaunchedEffect(Unit) {
     BrainPreferences.load(context)
+    SkillAutonomyStore.load(context)
     PendingApprovalStore.ensureLoaded(context)
     voiceReader.setVoiceVolume(aiVoiceVolume)
     voiceReader.setVoiceMuted(isAiVoiceMuted)
@@ -827,6 +829,12 @@ fun RelayAppShell(
                             currentTab = AuraTab.HOME
                           },
                           onDeleteSkill = viewModel::deleteSkill,
+                          onAutoOptimizeSkills = {
+                            viewModel.runAutonomousSkillOptimization(context = context, isOnline = isOnline)
+                          },
+                          onUndoSkillAction = {
+                            viewModel.undoLastAutonomousSkillAction(context = context)
+                          },
                         )
                       CommandsSubTab.GOALS ->
                         MissionsScreen(
@@ -993,6 +1001,7 @@ fun RelayAppShell(
                               snackbarHostState.showSnackbar("Voice personality set to ${persona.label}")
                             }
                           },
+                          memories = activeMemories,
                         )
                       SettingsSubTab.VOICE ->
                         VoiceStudioScreen(

@@ -117,6 +117,7 @@ fun AgentsScreen(
   themeMode: AppThemeMode = AppThemeMode.DARK,
   onChangeThemeMode: (AppThemeMode) -> Unit = {},
   onSelectVoicePersona: (com.example.ai.VoicePersona) -> Unit = {},
+  memories: List<com.example.data.AgentMemory> = emptyList(),
 ) {
   val context = LocalContext.current
   var editingAgent by remember { mutableStateOf<AgentProfile?>(null) }
@@ -254,6 +255,7 @@ fun AgentsScreen(
 
             item {
               AdaptiveBrainCard(
+                memories = memories,
                 onVoicePersonaSelected = onSelectVoicePersona,
               )
             }

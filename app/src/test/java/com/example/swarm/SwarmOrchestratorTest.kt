@@ -3,6 +3,7 @@ package com.example.swarm
 import android.app.Application
 import com.example.ai.ModelOption
 import com.example.data.AgentMemory
+import com.example.data.MemoryCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,31 +17,77 @@ import org.robolectric.annotation.Config
 class SwarmOrchestratorTest {
 
   @Test
-  fun semanticMatcherRanksRelevantMemoriesAndIgnoresInactiveOnes() {
+  fun semanticMatcherScopesPersonalVsProjectMemories() {
     val memories =
       listOf(
-        AgentMemory(id = "1", title = "Launch Checklist", content = "Verify marketing page, pricing free forever, release build", active = true),
-        AgentMemory(id = "2", title = "Grocery Run", content = "Buy apples, oats, and coffee beans", active = true),
-        AgentMemory(id = "3", title = "Old Launch Draft", content = "Launch checklist archived", active = false),
-      )
-    val patterns =
-      listOf(
-        SwarmPattern(
-          id = "p1",
-          title = "Weekend Release Swarm",
-          taskTemplate = "Plan release checklist",
-          topology = SwarmTopology.HYBRID,
-          consensus = ConsensusStrategy.GOSSIP,
-          summary = "Audit release checklist, test offline mode, and ship build.",
-        )
+        AgentMemory(
+          id = "1",
+          title = "Launch Checklist",
+          content = "Verify release build and pricing free forever",
+          category = MemoryCategory.PROJECT.name,
+          active = true,
+        ),
+        AgentMemory(
+          id = "2",
+          title = "Personal Launch Note",
+          content = "Celebrate launch with coffee",
+          category = MemoryCategory.PREFERENCE.name,
+          active = true,
+        ),
+        AgentMemory(
+          id = "3",
+          title = "Old Launch Draft",
+          content = "Launch checklist archived",
+          category = MemoryCategory.PROJECT.name,
+          active = false,
+        ),
       )
 
-    val hits = SemanticMemoryMatcher.search("release launch checklist", memories, patterns)
-    assertTrue(hits.isNotEmpty())
-    assertTrue(hits.none { it.id == "mem_3" })
-    assertTrue(hits.any { it.id == "mem_1" })
-    assertTrue(hits.any { it.id == "pat_p1" })
-    assertTrue(hits.first().score >= hits.last().score)
+    val projectHits = SemanticMemoryMatcher.search("launch", memories, emptyList(), scope = MemoryScope.PROJECT)
+    assertTrue(projectHits.any { it.id == "mem_1" })
+    assertTrue(projectHits.none { it.id == "mem_2" })
+    assertTrue(projectHits.none { it.id == "mem_3" })
+
+    val personalHits = SemanticMemoryMatcher.search("launch", memories, emptyList(), scope = MemoryScope.PERSONAL)
+    assertTrue(personalHits.any { it.id == "mem_2" })
+    assertTrue(personalHits.none { it.id == "mem_1" })
+  }
+
+  @Test
+  fun orchestratorSelectsRelevantSpecialistsAndGroundsDocuments() {
+    val techSelected =
+      SwarmOrchestrator.selectSpecialists(
+        task = "Debug Kotlin API security permissions and build a plan",
+        topology = SwarmTopology.HYBRID,
+        hasDocument = true,
+      )
+    assertTrue(SwarmRole.REASONING in techSelected)
+    assertTrue(SwarmRole.TECHNICAL in techSelected)
+    assertTrue(SwarmRole.MEMORY in techSelected)
+    assertTrue(SwarmRole.SAFETY in techSelected)
+
+    val manual = setOf(SwarmRole.CREATIVE, SwarmRole.VOICE)
+    val pinned =
+      SwarmOrchestrator.selectSpecialists(
+        task = "Anything",
+        topology = SwarmTopology.MESH,
+        manualSelection = manual,
+      )
+    assertEquals(listOf(SwarmRole.CREATIVE, SwarmRole.VOICE), pinned)
+
+    val offline =
+      SwarmOrchestrator.buildOfflineSwarm(
+        task = "Review architecture and ship release",
+        topology = SwarmTopology.HIERARCHICAL,
+        consensus = ConsensusStrategy.GOSSIP,
+        matched = emptyList(),
+        memoryScope = MemoryScope.PROJECT,
+        documentName = "arch.md",
+        documentContent = "Modular Kotlin orchestrator design with 8 specialist agents.",
+      )
+    assertEquals("arch.md", offline.documentName)
+    assertTrue(offline.synthesis.contains("arch.md"))
+    assertTrue(offline.workers.any { it.role == SwarmRole.TECHNICAL })
   }
 
   @Test
@@ -71,50 +118,6 @@ class SwarmOrchestratorTest {
 
     val afterRemove = SwarmPatternStore.removePattern(ctx, "pat_demo")
     assertTrue(afterRemove.isEmpty())
-  }
-
-  @Test
-  fun offlineSwarmGeneratesRolesAndConsensusForAllTopologies() {
-    val match =
-      SemanticMatch(
-        id = "mem_1",
-        title = "Backup Strategy",
-        snippet = "Export local notes before updates",
-        source = "Memory",
-        score = 0.72,
-      )
-
-    val hierarchical =
-      SwarmOrchestrator.buildOfflineSwarm(
-        task = "Audit backups and update schedule",
-        topology = SwarmTopology.HIERARCHICAL,
-        consensus = ConsensusStrategy.QUORUM,
-        matched = listOf(match),
-      )
-    assertEquals(4, hierarchical.workers.size)
-    assertEquals(SwarmRole.COORDINATOR, hierarchical.workers.first().role)
-    assertTrue(hierarchical.synthesis.contains("Quorum"))
-    assertTrue(hierarchical.synthesis.contains("Backup Strategy"))
-
-    val mesh =
-      SwarmOrchestrator.buildOfflineSwarm(
-        task = "Research options and compare plans",
-        topology = SwarmTopology.MESH,
-        consensus = ConsensusStrategy.CRDT,
-        matched = emptyList(),
-      )
-    assertTrue(mesh.workers.any { it.role == SwarmRole.RESEARCHER })
-    assertTrue(mesh.synthesis.contains("CRDT"))
-
-    val hybrid =
-      SwarmOrchestrator.buildOfflineSwarm(
-        task = "Prepare pitch deck, test voice, and verify offline",
-        topology = SwarmTopology.HYBRID,
-        consensus = ConsensusStrategy.GOSSIP,
-        matched = emptyList(),
-      )
-    assertEquals(5, hybrid.workers.size)
-    assertTrue(hybrid.synthesis.contains("Gossip"))
   }
 
   @Test

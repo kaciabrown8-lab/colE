@@ -52,8 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.CreativeMoveEntry
 import com.example.ai.CreativeSeed
+import com.example.ai.SkillAutonomyStore
 import com.example.data.AgentSkill
 import com.example.data.SkillCategory
 import com.example.viewmodel.DataState
@@ -71,6 +74,8 @@ fun SkillsScreen(
   onToggleSkillEnabled: (AgentSkill) -> Unit,
   onRunSkillInConsole: (AgentSkill) -> Unit,
   onDeleteSkill: (String) -> Unit,
+  onAutoOptimizeSkills: () -> Unit = {},
+  onUndoSkillAction: () -> Unit = {},
 ) {
   var selectedCategory by remember { mutableStateOf<SkillCategory?>(null) }
   var editingSkill by remember { mutableStateOf<AgentSkill?>(null) }
@@ -157,33 +162,42 @@ fun SkillsScreen(
               else skillsState.data.filter { it.category == selectedCategory?.name }
             }
 
-          if (filtered.isEmpty()) {
-            Column(
-              modifier = Modifier.fillMaxSize().padding(32.dp),
-              verticalArrangement = Arrangement.Center,
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.size(56.dp),
-              )
-              Spacer(modifier = Modifier.height(14.dp))
-              Text("No skills in this category", style = MaterialTheme.typography.titleLarge)
-              Spacer(modifier = Modifier.height(6.dp))
-              Text(
-                text = "Tap AI Skill below to synthesize a reusable /command playbook from any workflow description.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            item(key = "autonomous_skill_control") {
+              AutonomousSkillControlCard(
+                isRunning = isGeneratingPlan,
+                onAutoOptimize = onAutoOptimizeSkills,
+                onUndo = onUndoSkillAction,
               )
             }
-          } else {
-            LazyColumn(
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            if (filtered.isEmpty()) {
+              item(key = "empty_skills_hint") {
+                Column(
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 16.dp),
+                  verticalArrangement = Arrangement.Center,
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(48.dp),
+                  )
+                  Spacer(modifier = Modifier.height(10.dp))
+                  Text("No skills in this category", style = MaterialTheme.typography.titleMedium)
+                  Spacer(modifier = Modifier.height(4.dp))
+                  Text(
+                    text = "Tap Auto-Optimize above to let Cole bootstrap skills automatically, or tap AI Skill below.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+              }
+            } else {
               if (activeCreativeSeed != null) {
                 item(key = "antialgo_panel") {
                   AntiAlgorithmCard(

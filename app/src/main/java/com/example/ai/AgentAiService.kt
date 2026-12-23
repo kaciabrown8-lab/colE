@@ -288,9 +288,24 @@ class AgentAiService {
         "\n\nResponse Calibration:\n" + calibrationLines.joinToString("\n") { "- $it" }
       }
 
+    val cognitiveBlock =
+      if (latestUserPrompt.isNotBlank()) {
+        "\n\n" +
+          CognitivePipeline.analyze(
+            input = latestUserPrompt,
+            memories = activeMemories,
+            enabledSkills = enabledSkills,
+            hasImage = false,
+            hasDocument = latestUserPrompt.contains("[Attached File:"),
+            config = brainConfig,
+          ).toPromptAddendum()
+      } else {
+        ""
+      }
+
     val directiveText =
       """
-      |$brainBlock
+      |$brainBlock$cognitiveBlock
       |
       |Agent Identity: ${agent.name} (${agent.role})
       |Core Directive:
